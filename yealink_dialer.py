@@ -43,7 +43,7 @@ except Exception as _e:  # pragma: no cover
     webview = None
     _WEBVIEW_ERR = repr(_e)
 
-APP_VERSION = "2.1.1"
+APP_VERSION = "2.1.2"
 APP_NAME = "YealinkDialer"
 APP_TITLE = "חייגן Yealink"
 REPO = "96380086a-create/YealinkDialer."
@@ -893,43 +893,6 @@ class Api:
     def send_dtmf(self, digits):
         return self._app.send_dtmf(digits)
 
-    def _send_ext(self, ext, t_start):
-        reporting = bool(self.last_event and self.last_event.get("from_phone"))
-        # מחכים שהשיחה תתחבר: לפי דיווח מהטלפון אם יש, אחרת 8 שניות
-        limit = 60 if reporting else 8
-        while time.time() - t_start < limit:
-            ac = self.active_call
-            if reporting and ac and ac.get("since", 0) >= t_start - 2:
-                break
-            time.sleep(0.3)
-        time.sleep(1.0)
-        sent = ""
-        for ch in ext:
-            if ch == ",":
-                time.sleep(2)
-                continue
-            try:
-                YealinkPhone(self.cfg).dtmf(ch)
-                sent += ch
-            except Exception:
-                pass
-            time.sleep(0.35)
-        if sent:
-            self.toast("שלוחה נשלחה", f"הוקש: {sent}", "success", timeout=4)
-
-    def send_dtmf(self, digits):
-        ok = True
-        err = ""
-        for ch in str(digits):
-            try:
-                r = YealinkPhone(self.cfg).dtmf(ch)
-                if r is not None and r.status_code != 200:
-                    ok, err = False, explain_error(r)
-            except Exception as e:
-                ok, err = False, explain_error(e)
-            time.sleep(0.12)
-        return {"ok": ok, "error": err}
-
     def call_action(self, name):
         return self._app.call_action(name)
 
@@ -1558,6 +1521,43 @@ class App:
             time.sleep(0.12)
         return {"ok": ok, "error": err}
 
+    def _send_ext(self, ext, t_start):
+        reporting = bool(self.last_event and self.last_event.get("from_phone"))
+        # מחכים שהשיחה תתחבר: לפי דיווח מהטלפון אם יש, אחרת 8 שניות
+        limit = 60 if reporting else 8
+        while time.time() - t_start < limit:
+            ac = self.active_call
+            if reporting and ac and ac.get("since", 0) >= t_start - 2:
+                break
+            time.sleep(0.3)
+        time.sleep(1.0)
+        sent = ""
+        for ch in ext:
+            if ch == ",":
+                time.sleep(2)
+                continue
+            try:
+                YealinkPhone(self.cfg).dtmf(ch)
+                sent += ch
+            except Exception:
+                pass
+            time.sleep(0.35)
+        if sent:
+            self.toast("שלוחה נשלחה", f"הוקש: {sent}", "success", timeout=4)
+
+    def send_dtmf(self, digits):
+        ok = True
+        err = ""
+        for ch in str(digits):
+            try:
+                r = YealinkPhone(self.cfg).dtmf(ch)
+                if r is not None and r.status_code != 200:
+                    ok, err = False, explain_error(r)
+            except Exception as e:
+                ok, err = False, explain_error(e)
+            time.sleep(0.12)
+        return {"ok": ok, "error": err}
+
     def call_action(self, name):
         if name not in DEFAULTS["keys"]:
             return {"ok": False}
@@ -1841,6 +1841,29 @@ class App:
             step("settings form", int(sn or 0) >= 8, sn)
             ex = extract_numbers("התקשר 050-1234567")
             step("number detection", ex == ["0501234567"], ex)
+            got = []
+            fake = socket.socket(); fake.bind(("127.0.0.1", 0)); fake.listen(5)
+            fport = fake.getsockname()[1]
+
+            def fake_phone():
+                for _ in range(6):
+                    try:
+                        c, _a = fake.accept()
+                        d = c.recv(2048).decode("utf-8", "replace")
+                        got.append(d.split(" ")[1] if " " in d else d)
+                        c.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                        c.close()
+                    except Exception:
+                        break
+            threading.Thread(target=fake_phone, daemon=True).start()
+            saved = dict(self.cfg)
+            self.cfg.update(phone_ip=f"127.0.0.1:{fport}", https=False)
+            r1 = self.api.send_dtmf("1*#")
+            self.cfg.clear(); self.cfg.update(saved)
+            step("dtmf send", r1.get("ok") and len(got) == 3 and got[0].endswith("key=1")
+                 and got[1].endswith("key=STAR") and got[2].endswith("key=POUND"), (r1, got))
+            step("app has dtmf methods", hasattr(self, "_send_ext") and hasattr(self, "send_dtmf")
+                 and not hasattr(self.api, "_send_ext"), "")
             se = [split_ext("03-5653030,2,1"), split_ext("035653030 שלוחה 12"), split_ext("0501234567")]
             step("extension parsing", se == [("03-5653030", ",2,1"), ("035653030", ",12"), ("0501234567", "")], se)
             res["ok"] = all(s["ok"] for s in res["steps"])
