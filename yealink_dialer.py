@@ -43,7 +43,7 @@ except Exception as _e:  # pragma: no cover
     webview = None
     _WEBVIEW_ERR = repr(_e)
 
-APP_VERSION = "2.0.1"
+APP_VERSION = "2.0.2"
 APP_NAME = "YealinkDialer"
 APP_TITLE = "חייגן Yealink"
 REPO = "96380086a-create/YealinkDialer."
@@ -597,6 +597,72 @@ def clip_set(text):
         _u32.CloseClipboard()
 
 
+class _RECT(ctypes.Structure if IS_WIN else object):
+    if IS_WIN:
+        _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long),
+                    ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
+
+
+def work_area_phys():
+    """אזור העבודה (בלי שורת המשימות) בפיקסלים פיזיים."""
+    if not IS_WIN:
+        return 0, 0, 1920, 1040
+    r = _RECT()
+    ctypes.windll.user32.SystemParametersInfoW(0x30, 0, ctypes.byref(r), 0)
+    return r.left, r.top, r.right, r.bottom
+
+
+def system_scale():
+    if not IS_WIN:
+        return 1.0
+    try:
+        return ctypes.windll.user32.GetDpiForSystem() / 96.0
+    except Exception:
+        return 1.0
+
+
+def native_place(title, bottom_offset_phys=0, margin=14):
+    """ממקם חלון לפי כותרת בפינה הימנית-תחתונה, ומוריד אותו משורת המשימות.
+    מחזיר את גובה החלון בפיקסלים פיזיים."""
+    if not IS_WIN:
+        return 0
+    u = ctypes.windll.user32
+    u.FindWindowW.restype = ctypes.c_void_p
+    u.FindWindowW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p]
+    hwnd = None
+    for _ in range(20):
+        hwnd = u.FindWindowW(None, title)
+        if hwnd:
+            break
+        time.sleep(0.05)
+    if not hwnd:
+        return 0
+    try:
+        GWL_EXSTYLE = -20
+        get = getattr(u, "GetWindowLongPtrW", u.GetWindowLongW)
+        setl = getattr(u, "SetWindowLongPtrW", u.SetWindowLongW)
+        get.restype = ctypes.c_ssize_t
+        get.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        setl.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_ssize_t]
+        style = get(hwnd, GWL_EXSTYLE)
+        new = (style | 0x80 | 0x8) & ~0x40000   # TOOLWINDOW | TOPMOST, בלי APPWINDOW
+        if new != style:
+            u.ShowWindow(ctypes.c_void_p(hwnd), 0)
+            setl(hwnd, GWL_EXSTYLE, new)
+            u.ShowWindow(ctypes.c_void_p(hwnd), 4)  # SW_SHOWNOACTIVATE
+    except Exception:
+        pass
+    r = _RECT()
+    u.GetWindowRect(ctypes.c_void_p(hwnd), ctypes.byref(r))
+    w, h = r.right - r.left, r.bottom - r.top
+    left, top, right, bottom = work_area_phys()
+    m = int(margin * system_scale())
+    x = max(left, right - w - m)
+    y = max(top, bottom - h - m - bottom_offset_phys)
+    u.SetWindowPos(ctypes.c_void_p(hwnd), ctypes.c_void_p(-1), x, y, 0, 0, 0x0001 | 0x0010 | 0x0040)
+    return h
+
+
 def clipboard_seq():
     if IS_WIN:
         try:
@@ -937,6 +1003,8 @@ class App:
         self.popups = {}            # slot -> window
         self.popup_payloads = {}    # slot -> dict
         self.popup_lock = threading.RLock()
+        self.popup_titles = {}
+        self.popup_phys_h = {}
         self.hotkey_handle = None
         self.tray = None
         self.last_seq = clipboard_seq()
@@ -1092,26 +1160,42 @@ class App:
             kwargs = dict(url=url, js_api=self.api, width=width, height=height, x=x, y=y,
                           frameless=True, on_top=True, resizable=False, focus=focus,
                           easy_drag=False, background_color="#FFFFFF")
+            self._popup_seq = getattr(self, "_popup_seq", 0) + 1
+            kwargs_title = f"YD-popup-{slot}-{self._popup_seq}"
             try:
-                w = webview.create_window("popup-" + slot, **kwargs)
+                w = webview.create_window(kwargs_title, **kwargs)
             except TypeError:
                 for k in ("focus", "easy_drag"):
                     kwargs.pop(k, None)
-                w = webview.create_window("popup-" + slot, **kwargs)
-            w.events.loaded += lambda: self.js(f"render({json.dumps(slot)})", w)
+                w = webview.create_window(kwargs_title, **kwargs)
+            title = kwargs_title
+            w.events.loaded += lambda: (self._place(slot), self.js(f"render({json.dumps(slot)})", w))
             self.popups[slot] = w
+            self.popup_titles[slot] = title
 
     def _popup_xy(self, slot, height):
+        # הערכה בפיקסלים לוגיים; המיקום המדויק נקבע אחר כך ב-native_place
+        sc = system_scale()
+        left, top, right, bottom = work_area_phys()
+        y = int(bottom / sc) - height - 14
+        if slot == "toast" and "call" in self.popups:
+            y -= self.popup_payloads.get("call", {}).get("_h", 0) + 12
+        return max(0, int(right / sc) - 372 - 14), max(0, y)
+
+    def _place(self, slot):
+        title = self.popup_titles.get(slot)
+        if not title:
+            return
+        offset = 0
+        if slot == "toast" and "call" in self.popups:
+            offset = self.popup_phys_h.get("call", 0) + int(12 * system_scale())
         try:
-            scr = webview.screens[0]
-            sw, sh = scr.width, scr.height
-        except Exception:
-            sw, sh = 1920, 1080
-        y = sh - height - 64
-        other = "call" if slot == "toast" else "toast"
-        if slot == "toast" and other in self.popups:
-            y -= self.popup_payloads.get(other, {}).get("_h", 0) + 12
-        return sw - 372 - 16, y
+            h = native_place(title, offset)
+            self.popup_phys_h[slot] = h
+            if slot == "call" and "toast" in self.popups:
+                self._place("toast")
+        except Exception as e:
+            log.info("native_place failed: %s", e)
 
     def popup_fit(self, slot, height):
         try:
@@ -1121,9 +1205,9 @@ class App:
             if not w or not p or abs(p.get("_h", 0) - height) < 3:
                 return
             p["_h"] = height
-            x, y = self._popup_xy(slot, height)
             w.resize(372, height)
-            w.move(x, y)
+            time.sleep(0.05)
+            self._place(slot)
         except Exception:
             pass
 
@@ -1131,6 +1215,8 @@ class App:
         with self.popup_lock:
             w = self.popups.pop(slot, None)
             self.popup_payloads.pop(slot, None)
+            self.popup_titles.pop(slot, None)
+            self.popup_phys_h.pop(slot, None)
         if w is not None:
             try:
                 w.destroy()
@@ -1599,6 +1685,15 @@ class App:
             w = self.popups.get("call")
             txt = w.evaluate_js("document.body.innerText") if w else ""
             step("incoming popup", w is not None and "בדיקה" in (txt or ""), txt)
+            if IS_WIN:
+                u = ctypes.windll.user32
+                u.FindWindowW.restype = ctypes.c_void_p
+                hwnd = u.FindWindowW(None, self.popup_titles.get("call"))
+                rr = _RECT()
+                u.GetWindowRect(ctypes.c_void_p(hwnd), ctypes.byref(rr))
+                L, T, Rr, B = work_area_phys()
+                on = hwnd and rr.left >= L and rr.right <= Rr and rr.top >= T and rr.bottom <= B
+                step("popup on screen", on, (rr.left, rr.top, rr.right, rr.bottom, (L, T, Rr, B)))
             requests.get(f"http://127.0.0.1:{port}/yl/terminated/77/sip:0501234567@1.2.3.4/Test", timeout=5)
             time.sleep(4)
             missed = [h for h in self.store.history if h["dir"] == "missed"]
