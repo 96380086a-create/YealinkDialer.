@@ -24,6 +24,13 @@ jobs:
       - run: python -m pip install -r requirements.txt pyinstaller
       - name: Unit checks
         run: python -c "import yealink_dialer as y; assert y.extract_numbers('050-1234567')==['0501234567']; assert y.parse_event_path('/yl/incoming/5/sip:0521112222@1.1.1.1/Moshe Cohen')['number']=='0521112222'; print('ok')"
+      - name: Self-test from source (diagnostics)
+        continue-on-error: true
+        run: |
+          python yealink_dialer.py --selftest C:\build\st_src.json 2>&1 | Out-String | Write-Host
+          if (Test-Path C:\build\st_src.json) { Get-Content C:\build\st_src.json -Encoding utf8 }
+          Get-Content "$env:APPDATA\YealinkDialer\app.log" -Encoding utf8 -ErrorAction SilentlyContinue
+          Remove-Item "$env:APPDATA\YealinkDialer" -Recurse -Force -ErrorAction SilentlyContinue
       - name: Build
         run: python -m PyInstaller --noconfirm --onefile --noconsole --name YealinkDialer --add-data "ui;ui" --collect-all webview yealink_dialer.py
       - name: Self-test on Windows (real window, popups, events)
@@ -31,6 +38,7 @@ jobs:
           $out = "C:\build\selftest.json"
           $p = Start-Process -FilePath dist\YealinkDialer.exe -ArgumentList "--selftest", $out -PassThru
           if (-not $p.WaitForExit(120000)) { $p.Kill(); Write-Error "selftest timeout" }
+          Get-Content "$env:APPDATA\YealinkDialer\app.log" -Encoding utf8 -ErrorAction SilentlyContinue
           $crash = "$env:APPDATA\YealinkDialer\crash.log"
           if (Test-Path $crash) { Get-Content $crash -Encoding utf8 }
           if (Test-Path $out) { Get-Content $out -Encoding utf8 } else { Write-Error "no selftest output" }

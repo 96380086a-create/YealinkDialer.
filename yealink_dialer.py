@@ -60,6 +60,15 @@ CONFIG_PATH = os.path.join(DATA_DIR, "config.json")
 CONTACTS_PATH = os.path.join(DATA_DIR, "contacts.json")
 HISTORY_PATH = os.path.join(DATA_DIR, "history.json")
 
+import logging
+try:
+    os.makedirs(DATA_DIR, exist_ok=True)
+    logging.basicConfig(filename=os.path.join(DATA_DIR, "app.log"), level=logging.INFO,
+                        format="%(asctime)s %(levelname)s %(name)s: %(message)s", encoding="utf-8")
+except Exception:
+    pass
+log = logging.getLogger("dialer")
+
 DEFAULTS = {
     "phone_ip": "",
     "username": "admin",
@@ -944,14 +953,17 @@ class App:
                   "storage_path": os.path.join(DATA_DIR, "webview")}
         if icon:
             kwargs["icon"] = icon
+        log.info("starting webview %s", kwargs)
         try:
             webview.start(**kwargs)
         except TypeError:
             kwargs.pop("icon", None)
             webview.start(**kwargs)
+        log.info("webview.start returned")
         self._shutdown()
 
     def boot(self):
+        log.info("boot, gui=%s", getattr(webview, "guilib", None))
         threading.Thread(target=self.serve_ipc, daemon=True).start()
         self.start_event_server()
         self.setup_tray()
@@ -1605,11 +1617,13 @@ def main():
     tel = next((a for a in args if not a.startswith("--") and a != selftest), "")
     number = parse_tel_uri(tel) if tel else None
 
+    log.info("main args=%s frozen=%s", args, getattr(sys, "frozen", False))
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
         srv.bind(("127.0.0.1", IPC_PORT))
         srv.listen(5)
     except OSError:
+        log.info("another instance is running")
         try:
             c = socket.create_connection(("127.0.0.1", IPC_PORT), timeout=3)
             c.sendall((f"DIAL {number}" if number else "SHOW").encode("utf-8"))
