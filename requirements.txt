@@ -2,3 +2,5 @@ requests
 keyboard
 pystray
 pillow
+pywebview==6.2.1
+openpyxl

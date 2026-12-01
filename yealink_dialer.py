@@ -1,23 +1,20 @@
 # -*- coding: utf-8 -*-
 """
-חייגן Yealink - מזהה מספרי טלפון במחשב ומחייג דרך טלפון Yealink IP (Action URI).
-
-אפשרויות:
-  * מקש קיצור (ברירת מחדל Ctrl+Shift+D): מסמנים מספר בכל תוכנה ולוחצים - מוצע חיוג.
-    בלי סימון - נפתח חלון חיוג ידני.
-  * מעקב אחרי הלוח: מעתיקים טקסט עם מספר טלפון - קופצת הצעה לחייג.
-  * קישורי tel: / callto: - התוכנה נרשמת כתוכנת החיוג של Windows.
+חייגן Yealink - חיוג מהמחשב דרך טלפון Yealink IP, התראות על שיחות נכנסות,
+אנשי קשר, היסטוריה ומועדפים.
 """
 import sys
 import os
 import re
+import csv
 import json
+import time
+import uuid
 import queue
 import socket
 import threading
+import subprocess
 import urllib.parse
-import tkinter as tk
-from tkinter import messagebox
 
 import requests
 from requests.auth import HTTPBasicAuth, HTTPDigestAuth
@@ -29,7 +26,7 @@ except Exception:
     pass
 
 try:
-    import keyboard  # מקשי קיצור גלובליים
+    import keyboard
 except Exception:  # pragma: no cover
     keyboard = None
 
@@ -39,19 +36,27 @@ try:
 except Exception:  # pragma: no cover
     pystray = None
 
+try:
+    import webview
+except Exception:  # pragma: no cover
+    webview = None
+
+APP_VERSION = "2.0.0"
+APP_NAME = "YealinkDialer"
+APP_TITLE = "חייגן Yealink"
+REPO = "96380086a-create/YealinkDialer."
+IPC_PORT = 47651
 IS_WIN = sys.platform == "win32"
 if IS_WIN:
     import ctypes
     import winreg
 
-APP_NAME = "YealinkDialer"
-APP_TITLE = "חייגן Yealink"
-IPC_PORT = 47651
-FONT = ("Segoe UI", 10)
-FONT_BIG = ("Segoe UI", 13, "bold")
-
-CONFIG_DIR = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), APP_NAME)
-CONFIG_PATH = os.path.join(CONFIG_DIR, "config.json")
+BASE_DIR = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+UI_DIR = os.path.join(BASE_DIR, "ui")
+DATA_DIR = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), APP_NAME)
+CONFIG_PATH = os.path.join(DATA_DIR, "config.json")
+CONTACTS_PATH = os.path.join(DATA_DIR, "contacts.json")
+HISTORY_PATH = os.path.join(DATA_DIR, "history.json")
 
 DEFAULTS = {
     "phone_ip": "",
@@ -60,47 +65,80 @@ DEFAULTS = {
     "https": False,
     "hotkey": "ctrl+shift+d",
     "clipboard_watch": True,
-    "confirm": True,          # לבקש אישור לפני חיוג ממקש הקיצור
-    "prefix": "",             # קידומת קו חוץ (למשל 9) אם המרכזייה דורשת
+    "confirm": True,
+    "prefix": "",
+    "theme": "auto",           # auto / light / dark
+    "incoming_popup": True,
+    "event_port": 47652,
+    "auto_update": True,
     "seen_allow_hint": False,
+    # שמות המקשים שנשלחים לטלפון (ניתן לשנות אם הקושחה שונה)
+    "keys": {"hangup": "CALLEND", "answer": "OK", "reject": "X",
+             "mute": "MUTE", "hold": "F_HOLD"},
+}
+
+EVENTS = ["incoming", "outgoing", "established", "terminated"]
+EVENT_PARAMS = {
+    "incoming": "action_url.incoming_call",
+    "outgoing": "action_url.outgoing_call",
+    "established": "action_url.call_established",
+    "terminated": "action_url.call_terminated",
+}
+EVENT_LABELS = {
+    "incoming": "Incoming Call",
+    "outgoing": "Outgoing Call",
+    "established": "Established",
+    "terminated": "Terminated",
 }
 
 
-# ----------------------------------------------------------------------------
-# הגדרות
-# ----------------------------------------------------------------------------
-def load_config():
-    cfg = dict(DEFAULTS)
+# ============================================================================
+# אחסון
+# ============================================================================
+def _read_json(path, default):
     try:
-        with open(CONFIG_PATH, "r", encoding="utf-8") as f:
-            cfg.update(json.load(f))
+        with open(path, "r", encoding="utf-8") as f:
+            return json.load(f)
     except Exception:
-        pass
+        return default
+
+
+def _write_json(path, data):
+    os.makedirs(DATA_DIR, exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, path)
+
+
+def load_config():
+    cfg = json.loads(json.dumps(DEFAULTS))
+    saved = _read_json(CONFIG_PATH, {})
+    keys = dict(cfg["keys"])
+    keys.update(saved.get("keys") or {})
+    cfg.update(saved)
+    cfg["keys"] = keys
     return cfg
 
 
 def save_config(cfg):
-    os.makedirs(CONFIG_DIR, exist_ok=True)
-    with open(CONFIG_PATH, "w", encoding="utf-8") as f:
-        json.dump(cfg, f, ensure_ascii=False, indent=2)
+    _write_json(CONFIG_PATH, cfg)
 
 
-# ----------------------------------------------------------------------------
-# זיהוי מספרי טלפון (ישראל)
-# ----------------------------------------------------------------------------
+# ============================================================================
+# מספרי טלפון
+# ============================================================================
 CANDIDATE_RE = re.compile(r"(?<![\w+*])[+*]?\(?\d[\d\s\-.()‐-―]{1,24}\d(?!\w)")
-
 VALID_PATTERNS = [
-    re.compile(r"0(?:5\d|7\d)\d{7}"),                # נייד / 07X
-    re.compile(r"0[23489]\d{7}"),                     # קווי
-    re.compile(r"1(?:800|700|599|801|809)\d{6}"),     # 1-800 / 1-700 / 1-599
-    re.compile(r"\*\d{3,5}"),                         # כוכבית (*2700)
+    re.compile(r"0(?:5\d|7\d)\d{7}"),
+    re.compile(r"0[23489]\d{7}"),
+    re.compile(r"1(?:800|700|599|801|809)\d{6}"),
+    re.compile(r"\*\d{3,5}"),
 ]
 
 
 def normalize(raw, lenient=False):
-    """מחזיר מספר לחיוג (ספרות בלבד, עם * או # אם יש) או None."""
-    s = raw.strip()
+    s = (raw or "").strip()
     if not s:
         return None
     star = s.startswith("*")
@@ -115,7 +153,6 @@ def normalize(raw, lenient=False):
     if digits.startswith("972") and len(digits) in (11, 12):
         return "0" + digits[3:]
     if plus:
-        # מספר בינלאומי שאינו ישראלי
         return ("00" + digits) if lenient else None
     return digits
 
@@ -142,15 +179,13 @@ def extract_numbers(text, lenient=False):
                 i += 1
     if not found and lenient and text:
         t = text.strip()
-        if len(t) <= 40:
-            m = re.fullmatch(r"[+*#]?[\d\s\-.()#*]+", t)
-            if m:
-                n = normalize(t, lenient=True)
-                if n:
-                    if t.endswith("#"):
-                        n += "#"
-                    if 2 <= len(re.sub(r"\D", "", n)) <= 16:
-                        found.append(n)
+        if len(t) <= 40 and re.fullmatch(r"[+*#]?[\d\s\-.()#*]+", t):
+            n = normalize(t, lenient=True)
+            if n:
+                if t.endswith("#"):
+                    n += "#"
+                if 2 <= len(re.sub(r"\D", "", n)) <= 16:
+                    found.append(n)
     out = []
     for n in found:
         if n not in out:
@@ -159,9 +194,10 @@ def extract_numbers(text, lenient=False):
 
 
 def pretty(num):
+    num = num or ""
     if num.startswith("*") or not num.isdigit():
         return num
-    if len(num) == 10 and num.startswith("05") or len(num) == 10 and num.startswith("07"):
+    if len(num) == 10 and num[:2] in ("05", "07"):
         return f"{num[:3]}-{num[3:6]}-{num[6:]}"
     if len(num) == 9 and num.startswith("0"):
         return f"{num[:2]}-{num[2:5]}-{num[5:]}"
@@ -178,19 +214,250 @@ def parse_tel_uri(uri):
     return nums[0] if nums else None
 
 
-# ----------------------------------------------------------------------------
-# שליטה בטלפון Yealink
-# ----------------------------------------------------------------------------
+def number_from_sip(remote):
+    """'sip:0501234567@10.0.0.1:5060' -> '0501234567'"""
+    r = urllib.parse.unquote(remote or "").strip().strip("<>\"' ")
+    r = re.sub(r"^(sips?|tel):", "", r, flags=re.I)
+    user = r.split("@")[0]
+    n = normalize(user, lenient=True)
+    return n or user
+
+
+def digits_key(num):
+    d = re.sub(r"\D", "", num or "")
+    if d.startswith("972"):
+        d = "0" + d[3:]
+    return d
+
+
+# ============================================================================
+# אנשי קשר והיסטוריה
+# ============================================================================
+class Store:
+    def __init__(self):
+        self.lock = threading.RLock()
+        self.contacts = _read_json(CONTACTS_PATH, [])
+        self.history = _read_json(HISTORY_PATH, [])
+
+    # ---- contacts
+    def save_contacts(self):
+        with self.lock:
+            _write_json(CONTACTS_PATH, self.contacts)
+
+    def upsert_contact(self, c):
+        with self.lock:
+            phones = []
+            for p in c.get("phones") or []:
+                n = normalize(str(p), lenient=True)
+                if n and n not in phones:
+                    phones.append(n)
+            item = {"id": c.get("id") or uuid.uuid4().hex[:10],
+                    "name": (c.get("name") or "").strip() or (pretty(phones[0]) if phones else "ללא שם"),
+                    "phones": phones, "fav": bool(c.get("fav")),
+                    "note": (c.get("note") or "").strip()}
+            for i, old in enumerate(self.contacts):
+                if old["id"] == item["id"]:
+                    self.contacts[i] = item
+                    break
+            else:
+                self.contacts.append(item)
+            self.contacts.sort(key=lambda x: x["name"])
+            self.save_contacts()
+            return item
+
+    def delete_contact(self, cid):
+        with self.lock:
+            self.contacts = [c for c in self.contacts if c["id"] != cid]
+            self.save_contacts()
+
+    def find_by_number(self, num):
+        k = digits_key(num)
+        if not k:
+            return None
+        with self.lock:
+            for c in self.contacts:
+                for p in c["phones"]:
+                    if digits_key(p) == k:
+                        return c
+        return None
+
+    def name_for(self, num):
+        c = self.find_by_number(num)
+        return c["name"] if c else ""
+
+    def search(self, q, limit=50):
+        q = (q or "").strip().lower()
+        qd = re.sub(r"\D", "", q)
+        out = []
+        with self.lock:
+            for c in self.contacts:
+                if not q or q in c["name"].lower() or (qd and any(qd in digits_key(p) for p in c["phones"])):
+                    out.append(c)
+                    if len(out) >= limit:
+                        break
+        return out
+
+    def favorites(self):
+        with self.lock:
+            return [c for c in self.contacts if c.get("fav") and c["phones"]]
+
+    def import_rows(self, rows):
+        """rows: list of dict (header->value). מחזיר כמה נוספו."""
+        added = 0
+        for r in rows:
+            low = {str(k).strip().lower(): ("" if v is None else str(v)).strip() for k, v in r.items() if k}
+            name = ""
+            for k in ("name", "שם", "שם מלא", "full name", "display name", "שם איש קשר"):
+                if low.get(k):
+                    name = low[k]
+                    break
+            if not name:
+                first = low.get("first name") or low.get("given name") or low.get("שם פרטי") or ""
+                last = low.get("last name") or low.get("family name") or low.get("שם משפחה") or ""
+                name = (first + " " + last).strip()
+            phones = []
+            for k, v in low.items():
+                if any(w in k for w in ("phone", "טלפון", "נייד", "mobile", "tel", "פלאפון")) and v:
+                    for part in re.split(r"[:;,/|]| ::: ", v):
+                        n = normalize(part, lenient=True)
+                        if n and len(re.sub(r"\D", "", n)) >= 3 and n not in phones:
+                            phones.append(n)
+            if not phones:
+                for v in low.values():
+                    nums = extract_numbers(v)
+                    for n in nums:
+                        if n not in phones:
+                            phones.append(n)
+            if not phones:
+                continue
+            if not name:
+                for v in low.values():
+                    if v and not re.search(r"\d{3}", v):
+                        name = v
+                        break
+            existing = None
+            for p in phones:
+                existing = self.find_by_number(p)
+                if existing:
+                    break
+            if existing:
+                merged = existing["phones"] + [p for p in phones if p not in existing["phones"]]
+                self.upsert_contact(dict(existing, phones=merged))
+            else:
+                self.upsert_contact({"name": name, "phones": phones})
+                added += 1
+        return added
+
+    # ---- history
+    def save_history(self):
+        with self.lock:
+            self.history = self.history[-1000:]
+            _write_json(HISTORY_PATH, self.history)
+
+    def add_history(self, direction, number, duration=None, source="app"):
+        with self.lock:
+            now = time.time()
+            # מניעת כפילות: חיוג מהתוכנה + אירוע "יוצאת" מהטלפון
+            if direction == "out":
+                for h in reversed(self.history[-5:]):
+                    if h["dir"] == "out" and digits_key(h["number"]).endswith(digits_key(number)[-9:]) \
+                            and now - h["ts"] < 20:
+                        return h
+            item = {"id": uuid.uuid4().hex[:10], "ts": now, "dir": direction,
+                    "number": number, "duration": duration, "seen": direction != "missed"}
+            self.history.append(item)
+            self.save_history()
+            return item
+
+    def update_last_out(self, number, duration):
+        with self.lock:
+            k = digits_key(number)[-9:]
+            for h in reversed(self.history[-10:]):
+                if h["dir"] == "out" and digits_key(h["number"]).endswith(k):
+                    h["duration"] = duration
+                    self.save_history()
+                    return
+
+    def unseen_missed(self):
+        with self.lock:
+            return sum(1 for h in self.history if h["dir"] == "missed" and not h.get("seen"))
+
+    def mark_seen(self):
+        with self.lock:
+            for h in self.history:
+                h["seen"] = True
+            self.save_history()
+
+
+def read_contacts_file(path):
+    rows = []
+    if path.lower().endswith((".xlsx", ".xlsm")):
+        import openpyxl
+        wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
+        ws = wb.active
+        it = ws.iter_rows(values_only=True)
+        header = [str(h or "").strip() for h in next(it, [])]
+        has_header = any(re.search(r"[A-Za-zא-ת]", h) and not re.search(r"\d{5}", h) for h in header)
+        if not has_header:
+            rows.append({f"col{i}": v for i, v in enumerate(header)})
+            header = [f"col{i}" for i in range(len(header))]
+        for row in it:
+            rows.append({header[i] if i < len(header) else f"col{i}": v for i, v in enumerate(row)})
+        return rows
+    if path.lower().endswith(".vcf"):
+        with open(path, "r", encoding="utf-8", errors="ignore") as f:
+            data = f.read()
+        for card in data.split("BEGIN:VCARD")[1:]:
+            name = ""
+            phones = []
+            for line in card.splitlines():
+                if line.upper().startswith("FN"):
+                    name = line.split(":", 1)[-1].strip()
+                elif line.upper().startswith("TEL"):
+                    phones.append(line.split(":", 1)[-1].strip())
+            rows.append({"name": name, "phone": ";".join(phones)})
+        return rows
+    raw = open(path, "rb").read()
+    for enc in ("utf-8-sig", "cp1255", "latin-1"):
+        try:
+            text = raw.decode(enc)
+            break
+        except UnicodeDecodeError:
+            continue
+    sample = text[:2000]
+    try:
+        dialect = csv.Sniffer().sniff(sample, delimiters=",;\t")
+    except Exception:
+        dialect = csv.excel
+    reader = csv.reader(text.splitlines(), dialect)
+    lines = list(reader)
+    if not lines:
+        return rows
+    header = [h.strip() for h in lines[0]]
+    has_header = any(re.search(r"[A-Za-zא-ת]", h) and not re.search(r"\d{5}", h) for h in header) \
+        and not any(extract_numbers(h) for h in header)
+    if not has_header:
+        header = [f"col{i}" for i in range(len(lines[0]))]
+        body = lines
+    else:
+        body = lines[1:]
+    for ln in body:
+        rows.append({header[i] if i < len(header) else f"col{i}": v for i, v in enumerate(ln)})
+    return rows
+
+
+# ============================================================================
+# Yealink
+# ============================================================================
 class YealinkPhone:
     def __init__(self, cfg):
         self.cfg = cfg
 
-    def _url(self, key):
+    def base(self):
         scheme = "https" if self.cfg.get("https") else "http"
-        return f"{scheme}://{self.cfg['phone_ip'].strip()}/servlet?key={key}"
+        return f"{scheme}://{self.cfg['phone_ip'].strip()}"
 
-    def _get(self, key, timeout=6):
-        url = self._url(key)
+    def _get_url(self, url, timeout=6):
         r = requests.get(url, timeout=timeout, verify=False)
         if r.status_code == 401 and self.cfg.get("username"):
             hdr = r.headers.get("WWW-Authenticate", "").lower()
@@ -199,56 +466,133 @@ class YealinkPhone:
             r = requests.get(url, auth=auth, timeout=timeout, verify=False)
         return r
 
+    def key(self, key):
+        return self._get_url(f"{self.base()}/servlet?key={key}")
+
     def dial(self, number):
         full = (self.cfg.get("prefix") or "") + number
-        return self._get("number=" + urllib.parse.quote(full, safe="*"))
+        return self.key("number=" + urllib.parse.quote(full, safe="*"))
 
-    def hangup(self):
-        return self._get("CALLEND")
+    def action(self, name):
+        return self.key(self.cfg["keys"].get(name) or DEFAULTS["keys"][name])
+
+    def set_config(self, params):
+        """phonecfg=set[&a=b&c=d] - עד 10 פרמטרים."""
+        inner = "".join(f"&{k}={v}" for k, v in params.items())
+        return self.key(f"phonecfg=set[{inner}]")
 
     def reachable(self):
-        scheme = "https" if self.cfg.get("https") else "http"
-        r = requests.get(f"{scheme}://{self.cfg['phone_ip'].strip()}/", timeout=4, verify=False)
-        return r.status_code
+        return requests.get(self.base() + "/", timeout=4, verify=False).status_code
 
 
-def explain_error(exc_or_resp):
-    if isinstance(exc_or_resp, requests.Response):
-        c = exc_or_resp.status_code
+def explain_error(x):
+    if isinstance(x, requests.Response):
+        c = x.status_code
         if c == 401:
-            return "שם משתמש או סיסמה של הטלפון שגויים (הגדרות)."
+            return "שם משתמש או סיסמה של הטלפון שגויים."
         if c == 403:
-            return ("הטלפון חוסם את המחשב. בממשק הטלפון: Features > Remote Control > "
-                    "Action URI Allow IP List - הוסף את כתובת המחשב.")
+            return "הטלפון חוסם את המחשב: יש להוסיף את כתובת המחשב (או any) ב-Action URI Allow IP List."
         return f"הטלפון החזיר שגיאה {c}."
-    if isinstance(exc_or_resp, requests.exceptions.Timeout):
-        return "הטלפון לא מגיב. בדוק את כתובת ה-IP ושהטלפון מחובר לרשת."
-    if isinstance(exc_or_resp, requests.exceptions.ConnectionError):
-        return "אין חיבור לטלפון. בדוק את כתובת ה-IP בהגדרות."
-    return f"שגיאה: {exc_or_resp}"
+    if isinstance(x, requests.exceptions.Timeout):
+        return "הטלפון לא מגיב. בדוק את כתובת ה-IP."
+    if isinstance(x, requests.exceptions.SSLError):
+        return "בעיית HTTPS. נסה לסמן/לבטל את 'הטלפון עובד ב-HTTPS'."
+    if isinstance(x, requests.exceptions.ConnectionError):
+        msg = str(x)
+        if "refused" in msg.lower() or "10061" in msg:
+            return "הטלפון דחה את החיבור. נסה לסמן 'הטלפון עובד ב-HTTPS'."
+        return "אין חיבור לטלפון. בדוק את כתובת ה-IP."
+    return f"שגיאה: {x}"
 
 
 def local_ip_towards(ip):
     try:
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.connect((ip or "8.8.8.8", 80))
+        s.connect(((ip or "8.8.8.8").split(":")[0], 80))
         a = s.getsockname()[0]
         s.close()
         return a
     except Exception:
-        return "לא ידוע"
+        try:
+            return socket.gethostbyname(socket.gethostname())
+        except Exception:
+            return "127.0.0.1"
 
 
-# ----------------------------------------------------------------------------
-# Windows: לוח, רישום, הפעלה אוטומטית
-# ----------------------------------------------------------------------------
+# ============================================================================
+# Windows
+# ============================================================================
+if IS_WIN:
+    _u32 = ctypes.windll.user32
+    _k32 = ctypes.windll.kernel32
+    _u32.GetClipboardData.restype = ctypes.c_void_p
+    _u32.SetClipboardData.argtypes = [ctypes.c_uint, ctypes.c_void_p]
+    _u32.SetClipboardData.restype = ctypes.c_void_p
+    _u32.OpenClipboard.argtypes = [ctypes.c_void_p]
+    _k32.GlobalLock.argtypes = [ctypes.c_void_p]
+    _k32.GlobalLock.restype = ctypes.c_void_p
+    _k32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+    _k32.GlobalAlloc.argtypes = [ctypes.c_uint, ctypes.c_size_t]
+    _k32.GlobalAlloc.restype = ctypes.c_void_p
+
+_fake_clip = {"text": None, "seq": 0}
+
+
+def _open_clip():
+    for _ in range(10):
+        if _u32.OpenClipboard(None):
+            return True
+        time.sleep(0.03)
+    return False
+
+
+def clip_get():
+    if not IS_WIN:
+        return _fake_clip["text"]
+    if not _open_clip():
+        return None
+    try:
+        h = _u32.GetClipboardData(13)
+        if not h:
+            return None
+        p = _k32.GlobalLock(h)
+        if not p:
+            return None
+        try:
+            return ctypes.wstring_at(p)
+        finally:
+            _k32.GlobalUnlock(h)
+    finally:
+        _u32.CloseClipboard()
+
+
+def clip_set(text):
+    if not IS_WIN:
+        _fake_clip["text"] = text
+        _fake_clip["seq"] += 1
+        return
+    buf = ctypes.create_unicode_buffer(text)
+    size = ctypes.sizeof(buf)
+    h = _k32.GlobalAlloc(0x0002, size)
+    p = _k32.GlobalLock(h)
+    ctypes.memmove(p, buf, size)
+    _k32.GlobalUnlock(h)
+    if not _open_clip():
+        return
+    try:
+        _u32.EmptyClipboard()
+        _u32.SetClipboardData(13, h)
+    finally:
+        _u32.CloseClipboard()
+
+
 def clipboard_seq():
     if IS_WIN:
         try:
-            return ctypes.windll.user32.GetClipboardSequenceNumber()
+            return _u32.GetClipboardSequenceNumber()
         except Exception:
             return None
-    return None
+    return _fake_clip["seq"]
 
 
 def launch_command():
@@ -261,13 +605,15 @@ def launch_command():
     return f'"{exe}" "{os.path.abspath(__file__)}"'
 
 
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+
+
 def set_autostart(enable):
     if not IS_WIN:
         return
-    key = r"Software\Microsoft\Windows\CurrentVersion\Run"
-    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key, 0, winreg.KEY_SET_VALUE) as k:
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
         if enable:
-            winreg.SetValueEx(k, APP_NAME, 0, winreg.REG_SZ, launch_command())
+            winreg.SetValueEx(k, APP_NAME, 0, winreg.REG_SZ, launch_command() + " --tray")
         else:
             try:
                 winreg.DeleteValue(k, APP_NAME)
@@ -279,8 +625,7 @@ def get_autostart():
     if not IS_WIN:
         return False
     try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
-                            r"Software\Microsoft\Windows\CurrentVersion\Run") as k:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
             winreg.QueryValueEx(k, APP_NAME)
             return True
     except OSError:
@@ -307,7 +652,6 @@ def register_tel_handler():
     setv(cap + r"\URLAssociations", "tel", prog)
     setv(cap + r"\URLAssociations", "callto", prog)
     setv(r"Software\RegisteredApplications", APP_NAME, cap)
-    # אם אין כלל תוכנה שמטפלת ב-tel: - נרשמים ישירות
     for proto in ("tel", "callto"):
         base = rf"Software\Classes\{proto}"
         setv(base, "", f"URL:{proto}")
@@ -319,137 +663,532 @@ def register_tel_handler():
         pass
 
 
-# ----------------------------------------------------------------------------
-# אייקון
-# ----------------------------------------------------------------------------
-def make_icon():
-    img = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
+def make_icon(size=64, badge=False):
+    s = size / 64.0
+    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
-    d.ellipse((2, 2, 62, 62), fill=(22, 120, 210, 255))
-    # שפופרת פשוטה
-    d.rounded_rectangle((14, 14, 26, 30), radius=4, fill="white")
-    d.rounded_rectangle((38, 34, 50, 50), radius=4, fill="white")
-    d.line((20, 28, 22, 38, 30, 46, 40, 44), fill="white", width=8, joint="curve")
+    d.rounded_rectangle((2 * s, 2 * s, 62 * s, 62 * s), radius=16 * s, fill=(37, 99, 235, 255))
+    # שפופרת
+    d.rounded_rectangle((15 * s, 13 * s, 27 * s, 29 * s), radius=5 * s, fill="white")
+    d.rounded_rectangle((36 * s, 36 * s, 52 * s, 48 * s), radius=5 * s, fill="white")
+    d.line([(21 * s, 27 * s), (23 * s, 36 * s), (29 * s, 42 * s), (38 * s, 44 * s)],
+           fill="white", width=int(9 * s), joint="curve")
+    if badge:
+        d.ellipse((40 * s, 2 * s, 62 * s, 24 * s), fill=(220, 38, 38, 255))
     return img
 
 
-# ----------------------------------------------------------------------------
-# האפליקציה
-# ----------------------------------------------------------------------------
-class App:
-    def __init__(self, server_sock, initial_number=None):
-        self.cfg = load_config()
-        self.q = queue.Queue()
-        self.root = tk.Tk()
-        self.root.withdraw()
-        self.root.title(APP_TITLE)
-        self.popup = None
-        self.popup_timer = None
-        self.settings_win = None
-        self.dialbox = None
-        self.hotkey_handle = None
-        self.last_seq = clipboard_seq()
-        self.last_clip_text = self.get_clip()
-        self.tray = None
+# ============================================================================
+# שרת אירועים מהטלפון (Action URL)
+# ============================================================================
+class EventServer(threading.Thread):
+    """שרת HTTP זעיר וסלחני (שמות עם רווחים בנתיב לא מפילים אותו)."""
 
-        threading.Thread(target=self.serve_ipc, args=(server_sock,), daemon=True).start()
-        self.setup_tray()
-        self.register_hotkey()
+    def __init__(self, port, handler):
+        super().__init__(daemon=True)
+        self.port = port
+        self.handler = handler
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.sock.bind(("0.0.0.0", port))
+        self.sock.listen(20)
 
-        self.root.after(100, self.process_queue)
-        self.root.after(800, self.poll_clipboard)
-        if not self.cfg.get("phone_ip"):
-            self.root.after(300, self.open_settings)
-        if initial_number:
-            self.q.put(("dial_now", initial_number))
-
-    # ---------- תשתית ----------
-    def serve_ipc(self, srv):
+    def run(self):
         while True:
             try:
-                conn, _ = srv.accept()
-                data = conn.recv(2048).decode("utf-8", "ignore")
+                conn, addr = self.sock.accept()
+                threading.Thread(target=self._serve, args=(conn, addr), daemon=True).start()
+            except Exception:
+                time.sleep(0.2)
+
+    def _serve(self, conn, addr):
+        try:
+            conn.settimeout(3)
+            data = b""
+            while b"\r\n" not in data and len(data) < 8192:
+                chunk = conn.recv(2048)
+                if not chunk:
+                    break
+                data += chunk
+            line = data.split(b"\r\n", 1)[0].decode("utf-8", "replace")
+            m = re.match(r"^[A-Z]+\s+(.*?)(?:\s+HTTP/\d\.\d)?$", line)
+            path = m.group(1) if m else ""
+            conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n"
+                         b"Connection: close\r\n\r\nok")
+        except Exception:
+            path = ""
+        finally:
+            try:
                 conn.close()
-                if data.startswith("DIAL "):
-                    self.q.put(("dial_now", data[5:]))
-                elif data.startswith("SHOW"):
-                    self.q.put(("dialbox",))
+            except Exception:
+                pass
+        if path:
+            try:
+                self.handler(path, addr[0])
             except Exception:
                 pass
 
-    def process_queue(self):
+
+def parse_event_path(path):
+    """/yl/<event>/<call_id>/<remote>/<display...>"""
+    parts = path.split("?", 1)[0].lstrip("/").split("/", 4)
+    if len(parts) < 2 or parts[0] != "yl":
+        return None
+    ev = parts[1]
+    call_id = urllib.parse.unquote(parts[2]) if len(parts) > 2 else ""
+    remote = urllib.parse.unquote(parts[3]) if len(parts) > 3 else ""
+    display = urllib.parse.unquote(parts[4]) if len(parts) > 4 else ""
+    for v in ("$call_id", "$remote", "$display_remote"):
+        call_id = "" if call_id == v else call_id
+        remote = "" if remote == v else remote
+        display = "" if display == v else display
+    number = number_from_sip(remote) if remote else (number_from_sip(call_id) if call_id else "")
+    return {"event": ev, "call_id": call_id, "remote": remote,
+            "display": display.strip(), "number": number}
+
+
+# ============================================================================
+# API ל-JavaScript
+# ============================================================================
+class Api:
+    def __init__(self, app):
+        self._app = app
+
+    # ---- מצב
+    def get_state(self):
+        return self._app.state()
+
+    def get_popup(self, slot):
+        return self._app.popup_payloads.get(slot)
+
+    # ---- חיוג ושיחה
+    def dial(self, number):
+        nums = extract_numbers(number, lenient=True)
+        if not nums:
+            return {"ok": False, "error": "לא זוהה מספר תקין"}
+        self._app.dial(nums[0])
+        return {"ok": True}
+
+    def call_action(self, name):
+        return self._app.call_action(name)
+
+    def close_popup(self, slot):
+        self._app.close_popup(slot)
+
+    def popup_fit(self, slot, height):
+        self._app.popup_fit(slot, height)
+
+    def show_main(self, tab="dial"):
+        self._app.show_main(tab)
+
+    # ---- הגדרות
+    def save_settings(self, data):
+        return self._app.save_settings(data)
+
+    def test_connection(self, data=None):
+        return self._app.test_connection(data)
+
+    def setup_phone_events(self):
+        return self._app.setup_phone_events()
+
+    def register_tel(self):
         try:
-            while True:
-                ev = self.q.get_nowait()
-                kind = ev[0]
-                if kind == "hotkey":
-                    self.on_hotkey()
-                elif kind == "dial_now":
-                    self.dial(ev[1])
-                elif kind == "dialbox":
-                    self.open_dialbox()
-                elif kind == "settings":
-                    self.open_settings()
-                elif kind == "toggle_clip":
-                    self.cfg["clipboard_watch"] = not self.cfg["clipboard_watch"]
-                    save_config(self.cfg)
-                    self.toast("מעקב אחרי הלוח " + ("הופעל" if self.cfg["clipboard_watch"] else "כובה"), 3)
-                elif kind == "result":
-                    self.show_result(*ev[1:])
-                elif kind == "quit":
-                    self.quit()
-                    return
-        except queue.Empty:
+            register_tel_handler()
+            return {"ok": True}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    def copy_text(self, text):
+        self._app.suppress_clip_until = time.time() + 2
+        clip_set(text)
+        return True
+
+    # ---- אנשי קשר
+    def search_contacts(self, q=""):
+        return self._app.store.search(q, 500)
+
+    def save_contact(self, c):
+        item = self._app.store.upsert_contact(c)
+        self._app.contacts_changed()
+        return item
+
+    def delete_contact(self, cid):
+        self._app.store.delete_contact(cid)
+        self._app.contacts_changed()
+        return True
+
+    def toggle_fav(self, cid):
+        for c in self._app.store.contacts:
+            if c["id"] == cid:
+                c["fav"] = not c.get("fav")
+                self._app.store.save_contacts()
+                break
+        self._app.contacts_changed()
+        return True
+
+    def import_contacts(self):
+        win = self._app.main_win
+        types = ("קבצי אנשי קשר (*.xlsx;*.csv;*.vcf)", "כל הקבצים (*.*)")
+        try:
+            res = win.create_file_dialog(webview.FileDialog.OPEN, file_types=types)
+        except Exception:
+            res = win.create_file_dialog(webview.OPEN_DIALOG, file_types=types)
+        if not res:
+            return {"ok": False, "cancel": True}
+        path = res[0] if isinstance(res, (list, tuple)) else res
+        try:
+            rows = read_contacts_file(path)
+            n = self._app.store.import_rows(rows)
+            self._app.contacts_changed()
+            return {"ok": True, "added": n, "total": len(self._app.store.contacts)}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    def export_contacts(self):
+        win = self._app.main_win
+        try:
+            res = win.create_file_dialog(webview.FileDialog.SAVE, save_filename="אנשי קשר.csv",
+                                         file_types=("CSV (*.csv)",))
+        except Exception:
+            res = win.create_file_dialog(webview.SAVE_DIALOG, save_filename="contacts.csv")
+        if not res:
+            return {"ok": False, "cancel": True}
+        path = res[0] if isinstance(res, (list, tuple)) else res
+        if not path.lower().endswith(".csv"):
+            path += ".csv"
+        with open(path, "w", encoding="utf-8-sig", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(["שם", "טלפון", "טלפון 2", "טלפון 3", "מועדף", "הערה"])
+            for c in self._app.store.contacts:
+                ph = (c["phones"] + ["", "", ""])[:3]
+                w.writerow([c["name"]] + ph + ["כן" if c.get("fav") else "", c.get("note", "")])
+        return {"ok": True, "path": path}
+
+    # ---- היסטוריה
+    def get_history(self):
+        st = self._app.store
+        out = []
+        for h in reversed(st.history[-500:]):
+            out.append(dict(h, name=st.name_for(h["number"]), pretty=pretty(h["number"])))
+        return out
+
+    def mark_history_seen(self):
+        self._app.store.mark_seen()
+        self._app.update_tray_icon()
+        return True
+
+    def clear_history(self):
+        st = self._app.store
+        with st.lock:
+            st.history = []
+            st.save_history()
+        self._app.update_tray_icon()
+        return True
+
+    # ---- עדכונים
+    def check_update(self):
+        return self._app.check_update(manual=True)
+
+    def do_update(self):
+        return self._app.do_update()
+
+
+# ============================================================================
+# האפליקציה
+# ============================================================================
+class App:
+    def __init__(self, server_sock, initial_number=None, start_hidden=False, selftest=None):
+        self.cfg = load_config()
+        self.store = Store()
+        self.api = Api(self)
+        self.server_sock = server_sock
+        self.initial_number = initial_number
+        self.start_hidden = start_hidden
+        self.selftest = selftest
+        self.main_win = None
+        self.popups = {}            # slot -> window
+        self.popup_payloads = {}    # slot -> dict
+        self.popup_lock = threading.RLock()
+        self.hotkey_handle = None
+        self.tray = None
+        self.last_seq = clipboard_seq()
+        self.suppress_clip_until = 0
+        self.calls = {}             # key -> info
+        self.active_call = None
+        self.last_dial = None
+        self.connected = None
+        self.event_server = None
+        self.event_error = ""
+        self.update_info = None
+
+    # ------------------------------------------------------------------ boot
+    def run(self):
+        page = os.path.join(UI_DIR, "index.html")
+        self.main_win = webview.create_window(
+            APP_TITLE, url=page, js_api=self.api, width=440, height=720,
+            min_size=(390, 600), hidden=self.start_hidden and not self.selftest,
+            background_color="#F4F6FA")
+        self.main_win.events.closing += self._on_main_closing
+        icon = None
+        try:
+            os.makedirs(DATA_DIR, exist_ok=True)
+            icon = os.path.join(DATA_DIR, "icon.png")
+            make_icon(256).save(icon)
+        except Exception:
+            icon = None
+        kwargs = {"func": self.boot, "private_mode": False,
+                  "storage_path": os.path.join(DATA_DIR, "webview")}
+        if icon:
+            kwargs["icon"] = icon
+        try:
+            webview.start(**kwargs)
+        except TypeError:
+            kwargs.pop("icon", None)
+            webview.start(**kwargs)
+        self._shutdown()
+
+    def boot(self):
+        threading.Thread(target=self.serve_ipc, daemon=True).start()
+        self.start_event_server()
+        self.setup_tray()
+        self.register_hotkey()
+        threading.Thread(target=self.clipboard_loop, daemon=True).start()
+        threading.Thread(target=self.status_loop, daemon=True).start()
+        if self.cfg.get("auto_update") and getattr(sys, "frozen", False) and not self.selftest:
+            threading.Thread(target=lambda: (time.sleep(20), self.check_update()), daemon=True).start()
+        if not self.cfg.get("phone_ip") and not self.selftest:
+            self.show_main("settings")
+        if self.initial_number:
+            self.dial(self.initial_number)
+        if self.selftest:
+            threading.Thread(target=self.run_selftest, daemon=True).start()
+
+    def _on_main_closing(self):
+        if getattr(self, "_quitting", False):
+            return True
+        try:
+            self.main_win.hide()
+        except Exception:
             pass
-        self.root.after(100, self.process_queue)
-
-    def get_clip(self):
-        try:
-            return self.root.clipboard_get()
-        except Exception:
-            return None
-
-    def set_clip(self, text):
-        try:
-            self.root.clipboard_clear()
-            self.root.clipboard_append(text)
-            self.root.update()
-        except Exception:
-            pass
-
-    # ---------- מגש מערכת ----------
-    def setup_tray(self):
-        if pystray is None:
-            return
-        M = pystray.MenuItem
-        menu = pystray.Menu(
-            M("חיוג ידני...", lambda: self.q.put(("dialbox",)), default=True),
-            M("מעקב אחרי הלוח", lambda: self.q.put(("toggle_clip",)),
-              checked=lambda item: self.cfg.get("clipboard_watch")),
-            M("הגדרות...", lambda: self.q.put(("settings",))),
-            pystray.Menu.SEPARATOR,
-            M("יציאה", lambda: self.q.put(("quit",))),
-        )
-        self.tray = pystray.Icon(APP_NAME, make_icon(), APP_TITLE, menu)
-        try:
-            self.tray.run_detached()
-        except Exception:
-            threading.Thread(target=self.tray.run, daemon=True).start()
+        return False
 
     def quit(self):
+        self._quitting = True
+        for w in list(self.popups.values()):
+            try:
+                w.destroy()
+            except Exception:
+                pass
+        try:
+            if self.tray:
+                self.tray.stop()
+        except Exception:
+            pass
         try:
             if keyboard:
                 keyboard.unhook_all()
         except Exception:
             pass
         try:
+            self.main_win.destroy()
+        except Exception:
+            pass
+
+    def _shutdown(self):
+        try:
             if self.tray:
                 self.tray.stop()
         except Exception:
             pass
-        self.root.destroy()
+        os._exit(0)
 
-    # ---------- מקש קיצור ----------
+    # ------------------------------------------------------------------ state
+    def event_urls(self):
+        ip = local_ip_towards(self.cfg.get("phone_ip"))
+        port = self.cfg.get("event_port", 47652)
+        return {e: f"http://{ip}:{port}/yl/{e}/$call_id/$remote/$display_remote" for e in EVENTS}
+
+    def state(self):
+        c = dict(self.cfg)
+        return {
+            "cfg": c, "version": APP_VERSION, "autostart": get_autostart(),
+            "pc_ip": local_ip_towards(self.cfg.get("phone_ip")),
+            "event_urls": self.event_urls(), "event_labels": EVENT_LABELS,
+            "event_error": self.event_error,
+            "connected": self.connected, "active_call": self.active_call,
+            "last_dial": self.last_dial, "missed": self.store.unseen_missed(),
+            "update": self.update_info, "is_win": IS_WIN,
+            "hotkey_ok": keyboard is not None,
+        }
+
+    def js(self, code, win=None):
+        w = win or self.main_win
+        try:
+            w.evaluate_js(code)
+        except Exception:
+            pass
+
+    def refresh_ui(self, what="all"):
+        self.js(f"window.onBackend && onBackend({json.dumps(what)})")
+
+    def contacts_changed(self):
+        self.refresh_ui("contacts")
+        self.update_tray_menu()
+
+    # ------------------------------------------------------------------ windows
+    def show_main(self, tab="dial"):
+        w = self.main_win
+        try:
+            w.show()
+            w.restore()
+            w.on_top = True
+            w.on_top = False
+        except Exception:
+            pass
+        self.js(f"window.go && go({json.dumps(tab)})")
+
+    def popup(self, slot, payload, height, focus=False):
+        """slot: 'toast' או 'call'. payload נשלף מה-JS דרך get_popup."""
+        if webview is None:
+            return
+        with self.popup_lock:
+            self.close_popup(slot)
+            payload = dict(payload, slot=slot, theme=self.cfg.get("theme", "auto"))
+            self.popup_payloads[slot] = payload
+            width = 372
+            x, y = self._popup_xy(slot, height)
+            payload["_h"] = height
+            url = os.path.join(UI_DIR, "popup.html")
+            kwargs = dict(url=url, js_api=self.api, width=width, height=height, x=x, y=y,
+                          frameless=True, on_top=True, resizable=False, focus=focus,
+                          easy_drag=False, background_color="#FFFFFF")
+            try:
+                w = webview.create_window("popup-" + slot, **kwargs)
+            except TypeError:
+                for k in ("focus", "easy_drag"):
+                    kwargs.pop(k, None)
+                w = webview.create_window("popup-" + slot, **kwargs)
+            w.events.loaded += lambda: self.js(f"render({json.dumps(slot)})", w)
+            self.popups[slot] = w
+
+    def _popup_xy(self, slot, height):
+        try:
+            scr = webview.screens[0]
+            sw, sh = scr.width, scr.height
+        except Exception:
+            sw, sh = 1920, 1080
+        y = sh - height - 64
+        other = "call" if slot == "toast" else "toast"
+        if slot == "toast" and other in self.popups:
+            y -= self.popup_payloads.get(other, {}).get("_h", 0) + 12
+        return sw - 372 - 16, y
+
+    def popup_fit(self, slot, height):
+        try:
+            height = max(80, min(int(height), 420))
+            w = self.popups.get(slot)
+            p = self.popup_payloads.get(slot)
+            if not w or not p or abs(p.get("_h", 0) - height) < 3:
+                return
+            p["_h"] = height
+            x, y = self._popup_xy(slot, height)
+            w.resize(372, height)
+            w.move(x, y)
+        except Exception:
+            pass
+
+    def close_popup(self, slot):
+        with self.popup_lock:
+            w = self.popups.pop(slot, None)
+            self.popup_payloads.pop(slot, None)
+        if w is not None:
+            try:
+                w.destroy()
+            except Exception:
+                pass
+
+    def toast(self, title, message, kind="info", actions=None, timeout=6):
+        lines = 1 + message.count("\n") + len(message) // 46
+        h = 92 + 20 * lines + (48 if actions else 0)
+        self.popup("toast", {"type": "toast", "title": title, "message": message, "kind": kind,
+                             "actions": actions or [], "timeout": timeout}, min(h, 300))
+
+    def offer(self, numbers, title, timeout=None, focus=False):
+        items = []
+        for n in numbers:
+            items.append({"number": n, "pretty": pretty(n), "name": self.store.name_for(n)})
+        self.popup("toast", {"type": "offer", "title": title, "items": items, "timeout": timeout},
+                   66 + 64 * len(items), focus=focus)
+
+    # ------------------------------------------------------------------ tray
+    def setup_tray(self):
+        if pystray is None:
+            return
+        M = pystray.MenuItem
+
+        def fav_items():
+            favs = self.store.favorites()
+            if not favs:
+                return [M("אין מועדפים עדיין", None, enabled=False)]
+            return [M(f"{c['name']}  ({pretty(c['phones'][0])})",
+                      (lambda n: (lambda: self.dial(n)))(c["phones"][0])) for c in favs[:15]]
+
+        menu = pystray.Menu(
+            M("פתח חייגן", lambda: self.show_main("dial"), default=True),
+            M("מועדפים", pystray.Menu(fav_items)),
+            M("היסטוריית שיחות", lambda: self.show_main("history")),
+            M("אנשי קשר", lambda: self.show_main("contacts")),
+            pystray.Menu.SEPARATOR,
+            M("מעקב אחרי הלוח", self._toggle_clip, checked=lambda i: self.cfg.get("clipboard_watch")),
+            M("הגדרות", lambda: self.show_main("settings")),
+            M("בדיקת עדכונים", lambda: threading.Thread(
+                target=lambda: self.check_update(manual=True), daemon=True).start()),
+            pystray.Menu.SEPARATOR,
+            M("יציאה", lambda: self.quit()),
+        )
+        self.tray = pystray.Icon(APP_NAME, make_icon(64, self.store.unseen_missed() > 0), APP_TITLE, menu)
+        try:
+            self.tray.run_detached()
+        except Exception:
+            threading.Thread(target=self.tray.run, daemon=True).start()
+
+    def _toggle_clip(self):
+        self.cfg["clipboard_watch"] = not self.cfg.get("clipboard_watch")
+        save_config(self.cfg)
+        self.refresh_ui("settings")
+
+    def update_tray_menu(self):
+        try:
+            if self.tray:
+                self.tray.update_menu()
+        except Exception:
+            pass
+
+    def update_tray_icon(self):
+        try:
+            if self.tray:
+                missed = self.store.unseen_missed()
+                self.tray.icon = make_icon(64, missed > 0)
+                self.tray.title = APP_TITLE + (f" - {missed} שיחות שלא נענו" if missed else "")
+        except Exception:
+            pass
+
+    # ------------------------------------------------------------------ IPC
+    def serve_ipc(self):
+        srv = self.server_sock
+        while True:
+            try:
+                conn, _ = srv.accept()
+                data = conn.recv(2048).decode("utf-8", "ignore")
+                conn.close()
+                if data.startswith("DIAL "):
+                    self.dial(data[5:])
+                elif data.startswith("SHOW"):
+                    self.show_main("dial")
+            except Exception:
+                time.sleep(0.1)
+
+    # ------------------------------------------------------------------ hotkey
     def register_hotkey(self):
         if keyboard is None:
             return
@@ -463,360 +1202,410 @@ class App:
         if not hk:
             return
         try:
-            self.hotkey_handle = keyboard.add_hotkey(hk, lambda: self.q.put(("hotkey",)))
+            self.hotkey_handle = keyboard.add_hotkey(
+                hk, lambda: threading.Thread(target=self.hotkey_flow, daemon=True).start())
         except Exception as e:
-            self.toast(f"מקש הקיצור '{hk}' לא תקין: {e}", 6)
+            self.toast("מקש קיצור", f"מקש הקיצור '{hk}' לא תקין: {e}", "error")
 
-    def on_hotkey(self, tries=0):
-        held = False
-        for k in ("shift", "ctrl", "alt", "windows"):
+    def hotkey_flow(self):
+        for _ in range(40):
             try:
-                held = held or keyboard.is_pressed(k)
+                if not any(keyboard.is_pressed(k) for k in ("shift", "ctrl", "alt", "windows")):
+                    break
             except Exception:
-                pass
-        if held and tries < 40:
-            self.root.after(50, lambda: self.on_hotkey(tries + 1))
-            return
-        old = self.get_clip()
-        before = clipboard_seq()
-        before_text = old
+                break
+            time.sleep(0.05)
+        old = clip_get()
+        seq = clipboard_seq()
+        self.suppress_clip_until = time.time() + 2
         try:
             keyboard.send("ctrl+c")
         except Exception:
             pass
-        self.root.after(250, lambda: self.after_copy(old, before, before_text))
-
-    def after_copy(self, old, before_seq, before_text):
-        text = self.get_clip()
-        if IS_WIN:
-            changed = clipboard_seq() != before_seq
-        else:
-            changed = text != before_text
-        if not changed:
-            text = ""
-        elif old is not None:
-            self.set_clip(old)
+        for _ in range(12):
+            time.sleep(0.05)
+            if clipboard_seq() != seq:
+                break
+        changed = clipboard_seq() != seq
+        text = clip_get() if changed else ""
+        if changed and old is not None:
+            time.sleep(0.05)
+            clip_set(old)
+        time.sleep(0.05)
         self.last_seq = clipboard_seq()
-        self.last_clip_text = self.get_clip()
         nums = extract_numbers(text, lenient=True) if text else []
         if not nums:
-            self.open_dialbox()
+            self.show_main("dial")
         elif len(nums) == 1 and not self.cfg.get("confirm"):
             self.dial(nums[0])
         else:
-            self.offer(nums[:5], "לחייג?", auto_close=None, focus=True)
+            self.offer(nums[:5], "לחייג?", timeout=None, focus=True)
 
-    # ---------- מעקב לוח ----------
-    def poll_clipboard(self):
-        try:
-            if self.cfg.get("clipboard_watch"):
-                changed = False
-                if IS_WIN:
-                    seq = clipboard_seq()
-                    if seq != self.last_seq:
-                        self.last_seq = seq
-                        changed = True
-                        text = self.get_clip()
-                else:
-                    text = self.get_clip()
-                    if text != self.last_clip_text:
-                        changed = True
-                if changed:
-                    self.last_clip_text = text
-                    if text and len(text) <= 3000:
-                        nums = extract_numbers(text)
-                        if nums:
-                            self.offer(nums[:4], "זוהה מספר טלפון שהועתק", auto_close=12)
-        except Exception:
-            pass
-        self.root.after(700, self.poll_clipboard)
-
-    # ---------- חלונות קופצים ----------
-    def close_popup(self):
-        if self.popup_timer:
+    # ------------------------------------------------------------------ clipboard
+    def clipboard_loop(self):
+        while True:
+            time.sleep(0.7)
             try:
-                self.root.after_cancel(self.popup_timer)
+                seq = clipboard_seq()
+                if seq == self.last_seq:
+                    continue
+                self.last_seq = seq
+                if time.time() < self.suppress_clip_until or not self.cfg.get("clipboard_watch"):
+                    continue
+                text = clip_get()
+                if text and len(text) <= 3000:
+                    nums = extract_numbers(text)
+                    if nums:
+                        self.offer(nums[:4], "זוהה מספר טלפון שהועתק", timeout=12)
             except Exception:
                 pass
-            self.popup_timer = None
-        if self.popup is not None:
-            try:
-                self.popup.destroy()
-            except Exception:
-                pass
-            self.popup = None
 
-    def _make_popup(self, title):
-        self.close_popup()
-        w = tk.Toplevel(self.root)
-        w.overrideredirect(True)
-        w.attributes("-topmost", True)
-        outer = tk.Frame(w, bg="#1678d2", padx=2, pady=2)
-        outer.pack(fill="both", expand=True)
-        body = tk.Frame(outer, bg="white", padx=12, pady=8)
-        body.pack(fill="both", expand=True)
-        head = tk.Frame(body, bg="white")
-        head.pack(fill="x")
-        tk.Button(head, text="✕", relief="flat", bg="white", bd=0, font=FONT,
-                  command=self.close_popup, cursor="hand2").pack(side="left")
-        tk.Label(head, text=title, bg="white", fg="#555", font=FONT).pack(side="right")
-        w.bind("<Escape>", lambda e: self.close_popup())
-        self.popup = w
-        return w, body
+    # ------------------------------------------------------------------ status
+    def status_loop(self):
+        while True:
+            if self.cfg.get("phone_ip"):
+                try:
+                    YealinkPhone(self.cfg).reachable()
+                    ok = True
+                except Exception:
+                    ok = False
+                if ok != self.connected:
+                    self.connected = ok
+                    self.refresh_ui("status")
+            time.sleep(45)
 
-    def _place_popup(self, w, auto_close, focus):
-        w.update_idletasks()
-        sw, sh = w.winfo_screenwidth(), w.winfo_screenheight()
-        ww, wh = w.winfo_reqwidth(), w.winfo_reqheight()
-        w.geometry(f"+{sw - ww - 20}+{sh - wh - 70}")
-        if auto_close:
-            self.popup_timer = self.root.after(auto_close * 1000, self.close_popup)
-
-            def stay(_e):
-                if self.popup_timer:
-                    self.root.after_cancel(self.popup_timer)
-                    self.popup_timer = None
-            w.bind("<Enter>", stay)
-        if focus:
-            w.focus_force()
-
-    def offer(self, numbers, title, auto_close=12, focus=False):
-        w, body = self._make_popup(title)
-        for n in numbers:
-            row = tk.Frame(body, bg="white")
-            row.pack(fill="x", pady=3)
-            tk.Label(row, text=pretty(n), bg="white", font=FONT_BIG).pack(side="right", padx=(10, 0))
-            tk.Button(row, text="📞 חייג", font=FONT, bg="#1fa045", fg="white",
-                      activebackground="#178a3a", relief="flat", padx=10, cursor="hand2",
-                      command=lambda n=n: self.dial(n)).pack(side="left")
-        w.bind("<Return>", lambda e: self.dial(numbers[0]))
-        self._place_popup(w, auto_close, focus)
-
-    def toast(self, msg, seconds=5, hangup=False, color="#222"):
-        w, body = self._make_popup(APP_TITLE)
-        tk.Label(body, text=msg, bg="white", fg=color, font=FONT, justify="right",
-                 wraplength=330).pack(anchor="e", pady=(4, 2))
-        if hangup:
-            tk.Button(body, text="נתק שיחה", font=FONT, bg="#d23b2f", fg="white", relief="flat",
-                      padx=10, cursor="hand2", command=self.hangup).pack(anchor="w", pady=(6, 0))
-        self._place_popup(w, seconds, False)
-
-    # ---------- חיוג ----------
+    # ------------------------------------------------------------------ dialing
     def dial(self, number):
-        self.close_popup()
-        if not self.cfg.get("phone_ip"):
-            self.open_settings()
+        number = (number or "").strip()
+        if not number:
             return
-        number = number.strip()
-        self.toast(f"מחייג אל {pretty(number)} ...", 10)
+        self.close_popup("toast")
+        if not self.cfg.get("phone_ip"):
+            self.show_main("settings")
+            return
+        name = self.store.name_for(number)
+        self.toast("מחייג...", f"{name + ' · ' if name else ''}{pretty(number)}", "progress", timeout=10)
 
         def work():
             try:
                 r = YealinkPhone(self.cfg).dial(number)
-                if r.status_code == 200:
-                    self.q.put(("result", True, number, ""))
-                else:
-                    self.q.put(("result", False, number, explain_error(r)))
+                ok = r.status_code == 200
+                err = "" if ok else explain_error(r)
             except Exception as e:
-                self.q.put(("result", False, number, explain_error(e)))
+                ok, err = False, explain_error(e)
+            if ok:
+                self.connected = True
+                self.last_dial = {"number": number, "pretty": pretty(number), "name": name, "ts": time.time()}
+                self.store.add_history("out", number)
+                msg = f"{name + ' · ' if name else ''}{pretty(number)}"
+                secs = 8
+                if not self.cfg.get("seen_allow_hint"):
+                    msg += "\nבפעם הראשונה הטלפון עשוי לשאול 'Allow remote control?' - לחץ OK בטלפון ונסה שוב."
+                    secs = 20
+                    self.cfg["seen_allow_hint"] = True
+                    save_config(self.cfg)
+                self.toast("החיוג נשלח לטלפון", msg, "success",
+                           actions=[{"label": "השתק", "action": "mute", "style": "ghost"},
+                                    {"label": "המתנה", "action": "hold", "style": "ghost"},
+                                    {"label": "נתק", "action": "hangup", "style": "danger"}],
+                           timeout=secs)
+                self.refresh_ui("history")
+            else:
+                self.toast("החיוג נכשל", f"{pretty(number)}\n{err}", "error", timeout=15)
         threading.Thread(target=work, daemon=True).start()
 
-    def show_result(self, ok, number, err):
-        if ok:
-            msg = f"✔ החיוג נשלח לטלפון: {pretty(number)}"
-            secs = 8
-            if not self.cfg.get("seen_allow_hint"):
-                msg += ("\n\nבפעם הראשונה הטלפון עשוי להציג 'Allow remote control?' - "
-                        "לחץ OK בטלפון (פעם אחת בלבד) ונסה שוב.")
-                secs = 20
-                self.cfg["seen_allow_hint"] = True
-                save_config(self.cfg)
-            self.toast(msg, secs, hangup=True)
-        else:
-            self.toast(f"✖ החיוג נכשל: {pretty(number)}\n{err}", 15, color="#b00020")
+    def call_action(self, name):
+        if name not in DEFAULTS["keys"]:
+            return {"ok": False}
+        if name in ("hangup", "reject", "answer"):
+            self.close_popup("call")
+        if name == "hangup":
+            self.close_popup("toast")
+        try:
+            r = YealinkPhone(self.cfg).action(name)
+            return {"ok": r.status_code == 200, "error": "" if r.status_code == 200 else explain_error(r)}
+        except Exception as e:
+            return {"ok": False, "error": explain_error(e)}
 
-    def hangup(self):
-        self.close_popup()
+    # ------------------------------------------------------------------ events
+    def start_event_server(self):
+        try:
+            self.event_server = EventServer(int(self.cfg.get("event_port", 47652)), self.on_phone_event)
+            self.event_server.start()
+            self.event_error = ""
+        except Exception as e:
+            self.event_error = f"לא ניתן להאזין לפורט {self.cfg.get('event_port')}: {e}"
 
-        def work():
+    def on_phone_event(self, path, src_ip):
+        phone_ip = (self.cfg.get("phone_ip") or "").split(":")[0]
+        if phone_ip and src_ip not in (phone_ip, "127.0.0.1") and not self.selftest:
+            return
+        ev = parse_event_path(path)
+        if not ev:
+            return
+        e, num = ev["event"], ev["number"]
+        key = ev["call_id"] or num
+        name = self.store.name_for(num) or ev["display"] if num else ev["display"]
+        if ev["display"] and ev["display"] == num:
+            name = self.store.name_for(num)
+        if e == "incoming":
+            self.calls[key] = {"number": num, "name": name, "start": time.time(),
+                               "answered": False, "dir": "in"}
+            if self.cfg.get("incoming_popup", True):
+                self.popup("call", {"type": "incoming", "number": num, "pretty": pretty(num),
+                                    "name": name, "known": bool(self.store.find_by_number(num))}, 196)
+        elif e == "outgoing":
+            self.calls[key] = {"number": num, "name": name, "start": time.time(),
+                               "answered": False, "dir": "out"}
+            self.store.add_history("out", num, source="phone")
+            self.refresh_ui("history")
+        elif e == "established":
+            info = self.calls.get(key) or self._find_call(num)
+            if info is None:
+                info = {"number": num, "name": name, "dir": "out"}
+                self.calls[key] = info
+            info["answered"] = True
+            info["est"] = time.time()
+            self.active_call = {"number": num, "pretty": pretty(num), "name": info.get("name") or name,
+                                "since": info["est"], "dir": info.get("dir")}
+            self.close_popup("call")
+            self.refresh_ui("call")
+        elif e == "terminated":
+            info = self.calls.pop(key, None) or self._pop_call(num)
+            self.close_popup("call")
+            self.active_call = None
+            if info:
+                dur = int(time.time() - info["est"]) if info.get("answered") and info.get("est") else None
+                if info.get("dir") == "in":
+                    if info.get("answered"):
+                        self.store.add_history("in", info["number"], dur, "phone")
+                    else:
+                        self.store.add_history("missed", info["number"], None, "phone")
+                        self.update_tray_icon()
+                        nm = info.get("name")
+                        self.toast("שיחה שלא נענתה", f"{nm + ' · ' if nm else ''}{pretty(info['number'])}",
+                                   "missed", actions=[{"label": "חזור", "action": "dial:" + info["number"],
+                                                       "style": "primary"}], timeout=30)
+                else:
+                    self.store.update_last_out(info["number"], dur)
+            self.refresh_ui("call")
+            self.refresh_ui("history")
+
+    def _find_call(self, num):
+        k = digits_key(num)
+        for c in self.calls.values():
+            if digits_key(c["number"]) == k:
+                return c
+        return None
+
+    def _pop_call(self, num):
+        k = digits_key(num)
+        for key, c in list(self.calls.items()):
+            if digits_key(c["number"]) == k or not k:
+                return self.calls.pop(key)
+        return None
+
+    def setup_phone_events(self):
+        urls = self.event_urls()
+        params = {EVENT_PARAMS[e]: u for e, u in urls.items()}
+        params["features.action_uri_limit_ip"] = "any"
+        try:
+            r = YealinkPhone(self.cfg).set_config(params)
+            if r.status_code == 200:
+                return {"ok": True}
+            return {"ok": False, "error": explain_error(r)}
+        except Exception as e:
+            return {"ok": False, "error": explain_error(e)}
+
+    # ------------------------------------------------------------------ settings
+    def save_settings(self, data):
+        old_port = self.cfg.get("event_port")
+        for k in ("phone_ip", "username", "password", "hotkey", "prefix", "theme"):
+            if k in data:
+                v = data[k]
+                self.cfg[k] = v if k == "password" else str(v).strip()
+        for k in ("https", "clipboard_watch", "confirm", "incoming_popup", "auto_update"):
+            if k in data:
+                self.cfg[k] = bool(data[k])
+        if "event_port" in data:
             try:
-                YealinkPhone(self.cfg).hangup()
+                self.cfg["event_port"] = int(data["event_port"])
             except Exception:
                 pass
-        threading.Thread(target=work, daemon=True).start()
-
-    # ---------- חיוג ידני ----------
-    def open_dialbox(self):
-        if self.dialbox is not None and self.dialbox.winfo_exists():
-            self.dialbox.deiconify()
-            self.dialbox.lift()
-            self.dialbox.focus_force()
-            return
-        w = tk.Toplevel(self.root)
-        self.dialbox = w
-        w.title("חיוג - " + APP_TITLE)
-        w.attributes("-topmost", True)
-        w.resizable(False, False)
-        f = tk.Frame(w, padx=14, pady=12)
-        f.pack()
-        tk.Label(f, text="מספר לחיוג:", font=FONT).pack(anchor="e")
-        var = tk.StringVar()
-        clip = self.get_clip() or ""
-        pre = extract_numbers(clip, lenient=True)
-        if pre:
-            var.set(pre[0])
-        e = tk.Entry(f, textvariable=var, font=FONT_BIG, width=18, justify="center")
-        e.pack(pady=6)
-        e.select_range(0, "end")
-        e.focus_force()
-
-        def go(_e=None):
-            nums = extract_numbers(var.get(), lenient=True)
-            if not nums:
-                messagebox.showwarning(APP_TITLE, "לא זוהה מספר תקין.", parent=w)
-                return
-            w.destroy()
-            self.dialbox = None
-            self.dial(nums[0])
-        tk.Button(f, text="📞 חייג", font=FONT, bg="#1fa045", fg="white", relief="flat",
-                  padx=16, command=go).pack(fill="x")
-        w.bind("<Return>", go)
-        w.bind("<Escape>", lambda e: w.destroy())
-        w.update_idletasks()
-        sw, sh = w.winfo_screenwidth(), w.winfo_screenheight()
-        w.geometry(f"+{(sw - w.winfo_reqwidth()) // 2}+{(sh - w.winfo_reqheight()) // 3}")
-
-    # ---------- הגדרות ----------
-    def open_settings(self):
-        if self.settings_win is not None and self.settings_win.winfo_exists():
-            self.settings_win.deiconify()
-            self.settings_win.lift()
-            return
-        w = tk.Toplevel(self.root)
-        self.settings_win = w
-        w.title("הגדרות - " + APP_TITLE)
-        w.resizable(False, False)
-        f = tk.Frame(w, padx=16, pady=12)
-        f.pack()
-
-        v = {
-            "phone_ip": tk.StringVar(value=self.cfg["phone_ip"]),
-            "username": tk.StringVar(value=self.cfg["username"]),
-            "password": tk.StringVar(value=self.cfg["password"]),
-            "hotkey": tk.StringVar(value=self.cfg["hotkey"]),
-            "prefix": tk.StringVar(value=self.cfg["prefix"]),
-            "https": tk.BooleanVar(value=self.cfg["https"]),
-            "clipboard_watch": tk.BooleanVar(value=self.cfg["clipboard_watch"]),
-            "confirm": tk.BooleanVar(value=self.cfg["confirm"]),
-        }
-        autostart = tk.BooleanVar(value=get_autostart())
-
-        rows = [
-            ("כתובת IP של הטלפון:", "phone_ip", False),
-            ("שם משתמש (ממשק הטלפון):", "username", False),
-            ("סיסמה:", "password", True),
-            ("מקש קיצור:", "hotkey", False),
-            ("קידומת קו חוץ (אם צריך):", "prefix", False),
-        ]
-        for i, (label, key, secret) in enumerate(rows):
-            tk.Label(f, text=label, font=FONT).grid(row=i, column=1, sticky="e", pady=3)
-            tk.Entry(f, textvariable=v[key], font=FONT, width=24,
-                     show="•" if secret else "").grid(row=i, column=0, sticky="w", pady=3)
-        r = len(rows)
-        checks = [
-            ("מעקב אחרי הלוח (הצעת חיוג כשמעתיקים מספר)", v["clipboard_watch"]),
-            ("אישור לפני חיוג ממקש הקיצור", v["confirm"]),
-            ("הטלפון עובד ב-HTTPS", v["https"]),
-            ("הפעלה אוטומטית עם Windows", autostart),
-        ]
-        for j, (label, var) in enumerate(checks):
-            tk.Checkbutton(f, text=label, variable=var, font=FONT, anchor="e").grid(
-                row=r + j, column=0, columnspan=2, sticky="e")
-        r += len(checks)
-
-        info = tk.Label(f, font=FONT, fg="#1678d2", justify="right", wraplength=380)
-        info.grid(row=r, column=0, columnspan=2, sticky="e", pady=(10, 4))
-
-        def refresh_info(*_):
-            ip = local_ip_towards(v["phone_ip"].get().strip())
-            info.config(text=f"כתובת המחשב הזה: {ip}\nיש להוסיף אותה בממשק הטלפון:\n"
-                             "Features > Remote Control > Action URI Allow IP List")
-        refresh_info()
-        v["phone_ip"].trace_add("write", refresh_info)
-
-        status = tk.Label(f, font=FONT, fg="#333", justify="right", wraplength=380)
-        status.grid(row=r + 1, column=0, columnspan=2, sticky="e")
-
-        def collect():
-            for k, var in v.items():
-                val = var.get()
-                self.cfg[k] = val.strip() if isinstance(val, str) and k != "password" else val
-            return self.cfg
-
-        def test():
-            cfg = dict(collect())
-            if not cfg["phone_ip"]:
-                status.config(text="יש להזין כתובת IP.", fg="#b00020")
-                return
-            status.config(text="בודק...", fg="#333")
-
-            def work():
-                try:
-                    code = YealinkPhone(cfg).reachable()
-                    msg, col = (f"✔ הטלפון נמצא ברשת (קוד {code}).", "#1a7f37")
-                except Exception as e:
-                    msg, col = ("✖ " + explain_error(e), "#b00020")
-                self.root.after(0, lambda: status.config(text=msg, fg=col))
-            threading.Thread(target=work, daemon=True).start()
-
-        def save():
-            collect()
-            save_config(self.cfg)
-            self.register_hotkey()
+        if isinstance(data.get("keys"), dict):
+            self.cfg["keys"].update({k: str(v).strip() for k, v in data["keys"].items() if str(v).strip()})
+        save_config(self.cfg)
+        self.register_hotkey()
+        if "autostart" in data:
             try:
-                set_autostart(autostart.get())
-            except Exception as e:
-                messagebox.showwarning(APP_TITLE, f"לא ניתן לשנות הפעלה אוטומטית: {e}", parent=w)
-            w.destroy()
-            self.settings_win = None
-            self.toast("ההגדרות נשמרו.", 3)
+                set_autostart(bool(data["autostart"]))
+            except Exception:
+                pass
+        if self.cfg.get("event_port") != old_port:
+            self.event_error = "שינוי הפורט ייכנס לתוקף אחרי הפעלה מחדש של התוכנה."
+        threading.Thread(target=self._quick_status, daemon=True).start()
+        return self.state()
 
-        def reg_tel():
+    def _quick_status(self):
+        try:
+            YealinkPhone(self.cfg).reachable()
+            self.connected = True
+        except Exception:
+            self.connected = False
+        self.refresh_ui("status")
+
+    def test_connection(self, data=None):
+        cfg = dict(self.cfg)
+        if data:
+            cfg.update({k: v for k, v in data.items() if k in ("phone_ip", "username", "password", "https")})
+        if not cfg.get("phone_ip"):
+            return {"ok": False, "error": "יש להזין כתובת IP."}
+        try:
+            code = YealinkPhone(cfg).reachable()
+            # בדיקת הרשאה עם פקודה ריקה יחסית (לא מחייגת)
             try:
-                register_tel_handler()
-                messagebox.showinfo(APP_TITLE,
-                    "נרשם בהצלחה.\nבחלון 'אפליקציות ברירת מחדל' שנפתח, חפש TEL "
-                    "ובחר '" + APP_TITLE + "'.", parent=w)
-            except Exception as e:
-                messagebox.showerror(APP_TITLE, f"שגיאה ברישום: {e}", parent=w)
+                r = YealinkPhone(cfg).key("phonecfg=get[]")
+                if r.status_code == 401:
+                    return {"ok": False, "error": explain_error(r)}
+                if r.status_code == 403:
+                    return {"ok": True, "warn": explain_error(r)}
+            except Exception:
+                pass
+            return {"ok": True, "code": code}
+        except Exception as e:
+            return {"ok": False, "error": explain_error(e)}
 
-        btns = tk.Frame(f)
-        btns.grid(row=r + 2, column=0, columnspan=2, sticky="ew", pady=(10, 0))
-        tk.Button(btns, text="שמור", font=FONT, bg="#1678d2", fg="white", relief="flat",
-                  padx=14, command=save).pack(side="right", padx=3)
-        tk.Button(btns, text="בדיקת חיבור", font=FONT, command=test).pack(side="right", padx=3)
-        tk.Button(btns, text="חיוג ניסיון...", font=FONT,
-                  command=lambda: (collect(), self.open_dialbox())).pack(side="right", padx=3)
-        if IS_WIN:
-            tk.Button(btns, text="קישורי tel: בדפדפן", font=FONT,
-                      command=reg_tel).pack(side="left", padx=3)
-        w.protocol("WM_DELETE_WINDOW", lambda: (w.destroy(), setattr(self, "settings_win", None)))
+    # ------------------------------------------------------------------ updates
+    def check_update(self, manual=False):
+        try:
+            r = requests.get(f"https://api.github.com/repos/{REPO}/releases/latest", timeout=10,
+                             headers={"Accept": "application/vnd.github+json"})
+            data = r.json()
+            tag = (data.get("tag_name") or "").lstrip("v")
+            asset = next((a["browser_download_url"] for a in data.get("assets", [])
+                          if a["name"].lower().endswith(".exe")), None)
 
-    def run(self):
-        self.root.mainloop()
+            def ver(s):
+                return tuple(int(x) for x in re.findall(r"\d+", s)[:3]) or (0,)
+            newer = bool(tag) and ver(tag) > ver(APP_VERSION) and asset
+            self.update_info = {"available": bool(newer), "version": tag, "url": asset,
+                                "notes": data.get("body") or ""}
+            if newer:
+                self.toast("גרסה חדשה זמינה", f"גרסה {tag} מוכנה להתקנה (כרגע {APP_VERSION}).", "info",
+                           actions=[{"label": "עדכן עכשיו", "action": "update", "style": "primary"}],
+                           timeout=30)
+            elif manual:
+                self.toast("עדכונים", f"יש לך את הגרסה העדכנית ({APP_VERSION}).", "success", timeout=5)
+            self.refresh_ui("settings")
+            return self.update_info
+        except Exception as e:
+            if manual:
+                self.toast("עדכונים", f"לא ניתן לבדוק עדכונים: {e}", "error")
+            return {"available": False, "error": str(e)}
+
+    def do_update(self):
+        info = self.update_info or self.check_update()
+        if not info or not info.get("available"):
+            return {"ok": False, "error": "אין עדכון זמין"}
+        if not getattr(sys, "frozen", False):
+            return {"ok": False, "error": "עדכון אוטומטי זמין רק בגרסת ה-exe"}
+        try:
+            self.toast("מעדכן...", "מוריד את הגרסה החדשה", "progress", timeout=60)
+            tmp = os.path.join(os.environ.get("TEMP", DATA_DIR), "YealinkDialer_new.exe")
+            with requests.get(info["url"], stream=True, timeout=60) as r:
+                r.raise_for_status()
+                with open(tmp, "wb") as f:
+                    for chunk in r.iter_content(1 << 16):
+                        f.write(chunk)
+            exe = sys.executable
+            bat = os.path.join(os.environ.get("TEMP", DATA_DIR), "yealink_update.bat")
+            with open(bat, "w", encoding="mbcs" if IS_WIN else "utf-8") as f:
+                f.write("@echo off\r\n"
+                        "ping 127.0.0.1 -n 3 >nul\r\n"
+                        ":retry\r\n"
+                        f'move /y "{tmp}" "{exe}" >nul 2>nul || (ping 127.0.0.1 -n 2 >nul & goto retry)\r\n'
+                        f'start "" "{exe}"\r\n'
+                        'del "%~f0"\r\n')
+            subprocess.Popen(["cmd", "/c", bat], creationflags=0x08000000, close_fds=True)
+            threading.Thread(target=lambda: (time.sleep(0.5), self.quit()), daemon=True).start()
+            return {"ok": True}
+        except Exception as e:
+            self.toast("העדכון נכשל", str(e), "error")
+            return {"ok": False, "error": str(e)}
+
+    # ------------------------------------------------------------------ selftest (CI)
+    def run_selftest(self):
+        res = {"ok": False, "steps": []}
+        out = self.selftest
+
+        def step(name, ok, info=""):
+            res["steps"].append({"name": name, "ok": bool(ok), "info": str(info)[:300]})
+
+        try:
+            time.sleep(6)
+            r = self.main_win.evaluate_js(
+                "JSON.stringify({tabs: document.querySelectorAll('.tab').length,"
+                " keys: document.querySelectorAll('.key').length, api: !!(window.pywebview && pywebview.api),"
+                " ver: (document.querySelector('#ver')||{}).textContent||''})")
+            info = json.loads(r) if isinstance(r, str) else r
+            step("main window rendered", info.get("tabs") == 4 and info.get("keys") == 12 and info.get("api"), info)
+            self.store.upsert_contact({"name": "בדיקה", "phones": ["0501234567"], "fav": True})
+            self.contacts_changed()
+            time.sleep(1)
+            self.js("go('contacts')")
+            time.sleep(1.5)
+            n = self.main_win.evaluate_js("document.querySelectorAll('#contactList .row').length")
+            step("contacts list", int(n or 0) >= 1, n)
+            # אירוע שיחה נכנסת
+            port = self.cfg.get("event_port", 47652)
+            requests.get(f"http://127.0.0.1:{port}/yl/incoming/77/sip:0501234567@1.2.3.4/Test", timeout=5)
+            time.sleep(4)
+            w = self.popups.get("call")
+            txt = w.evaluate_js("document.body.innerText") if w else ""
+            step("incoming popup", w is not None and "בדיקה" in (txt or ""), txt)
+            requests.get(f"http://127.0.0.1:{port}/yl/terminated/77/sip:0501234567@1.2.3.4/Test", timeout=5)
+            time.sleep(4)
+            missed = [h for h in self.store.history if h["dir"] == "missed"]
+            t = self.popups.get("toast")
+            ttxt = t.evaluate_js("document.body.innerText") if t else ""
+            step("missed call recorded + toast", bool(missed) and "לא נענתה" in (ttxt or ""), ttxt)
+            self.js("go('history')")
+            time.sleep(1.5)
+            hn = self.main_win.evaluate_js("document.querySelectorAll('#historyList .row').length")
+            step("history list", int(hn or 0) >= 1, hn)
+            self.js("go('settings')")
+            time.sleep(1)
+            sn = self.main_win.evaluate_js("document.querySelectorAll('#tab-settings input').length")
+            step("settings form", int(sn or 0) >= 8, sn)
+            ex = extract_numbers("התקשר 050-1234567")
+            step("number detection", ex == ["0501234567"], ex)
+            res["ok"] = all(s["ok"] for s in res["steps"])
+        except Exception as e:
+            import traceback
+            step("exception", False, traceback.format_exc())
+        with open(out, "w", encoding="utf-8") as f:
+            json.dump(res, f, ensure_ascii=False, indent=1)
+        self.quit()
+        time.sleep(2)
+        os._exit(0 if res["ok"] else 1)
 
 
-# ----------------------------------------------------------------------------
+# ============================================================================
 def main():
-    arg = sys.argv[1] if len(sys.argv) > 1 else ""
-    number = parse_tel_uri(arg) if arg and not arg.startswith("--") else None
+    args = sys.argv[1:]
+    selftest = None
+    if "--selftest" in args:
+        i = args.index("--selftest")
+        selftest = args[i + 1] if i + 1 < len(args) else os.path.join(DATA_DIR, "selftest.json")
+    start_hidden = "--tray" in args
+    tel = next((a for a in args if not a.startswith("--") and a != selftest), "")
+    number = parse_tel_uri(tel) if tel else None
 
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
         srv.bind(("127.0.0.1", IPC_PORT))
         srv.listen(5)
     except OSError:
-        # התוכנה כבר רצה - מעבירים לה את הבקשה
         try:
             c = socket.create_connection(("127.0.0.1", IPC_PORT), timeout=3)
             c.sendall((f"DIAL {number}" if number else "SHOW").encode("utf-8"))
@@ -825,12 +1614,9 @@ def main():
             pass
         return
 
-    if IS_WIN:
-        try:
-            ctypes.windll.shcore.SetProcessDpiAwareness(1)
-        except Exception:
-            pass
-    App(srv, initial_number=number).run()
+    if selftest:
+        threading.Thread(target=lambda: (time.sleep(90), os._exit(3)), daemon=True).start()
+    App(srv, initial_number=number, start_hidden=start_hidden, selftest=selftest).run()
 
 
 if __name__ == "__main__":

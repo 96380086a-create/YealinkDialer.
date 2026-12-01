@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="common.css">
+<style>
+  html, body { height: 100%; overflow: hidden; }
+  body { background: var(--card); }
+  .wrap { display: flex; flex-direction: column; border: 1px solid var(--line); position: relative; }
+  .bar { height: 4px; background: var(--accent); flex: none; }
+  .bar.success { background: var(--green); } .bar.error, .bar.missed { background: var(--red); }
+  .bar.progress { background: linear-gradient(90deg, var(--accent), var(--accent-2), var(--accent)); background-size: 200% 100%; animation: slide 1.2s linear infinite; }
+  .head { display: flex; align-items: center; gap: 8px; padding: 10px 12px 4px 8px; }
+  .head .ic { width: 26px; height: 26px; border-radius: 8px; display: grid; place-items: center; flex: none; background: var(--accent-soft); color: var(--accent); }
+  .head .ic svg { width: 15px; height: 15px; }
+  .head .ic.success { background: var(--green-soft); color: var(--green); }
+  .head .ic.error, .head .ic.missed { background: var(--red-soft); color: var(--red); }
+  .head b { flex: 1; font-size: 14px; }
+  .close { width: 28px; height: 28px; border: 0; border-radius: 8px; background: transparent; color: var(--faint); cursor: pointer; display: grid; place-items: center; }
+  .close:hover { background: var(--chip); color: var(--ink); }
+  .close svg { width: 15px; height: 15px; }
+  .msg { padding: 2px 46px 8px 14px; font-size: 13.5px; color: var(--muted); line-height: 1.5; white-space: pre-line; }
+  .msg .num { direction: ltr; unicode-bidi: isolate; }
+  .actions { display: flex; gap: 6px; padding: 4px 14px 12px; justify-content: flex-start; }
+  .actions .btn { padding: 7px 13px; font-size: 13px; }
+  .items { padding: 2px 12px 10px; display: flex; flex-direction: column; gap: 6px; }
+  .item { display: flex; align-items: center; gap: 10px; padding: 8px 8px; border-radius: 14px; background: var(--bg); }
+  .item .t { flex: 1; min-width: 0; }
+  .item .t b { display: block; font-size: 16px; direction: ltr; text-align: right; unicode-bidi: plaintext; letter-spacing: .3px; }
+  .item .t span { font-size: 12.5px; color: var(--accent); font-weight: 600; }
+  .dialbtn { background: linear-gradient(135deg, #22c55e, #16a34a); color: #fff; border: 0; border-radius: 12px; padding: 9px 14px;
+    font: inherit; font-weight: 700; font-size: 13.5px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px;
+    box-shadow: 0 4px 12px rgba(22,163,74,.3); }
+  .dialbtn:hover { filter: brightness(1.05); }
+  .dialbtn svg { width: 15px; height: 15px; }
+  .timer { position: absolute; bottom: 0; right: 0; height: 2px; background: var(--accent); opacity: .5; }
+
+  /* שיחה נכנסת */
+  .incoming { height: 100%; color: #fff; background: radial-gradient(120% 140% at 85% 0%, #3b5bdb 0%, #1e2a78 55%, #131a4a 100%);
+    display: flex; flex-direction: column; padding: 14px 16px 14px; position: relative; overflow: hidden; }
+  .incoming .lbl { font-size: 12px; opacity: .8; font-weight: 600; display: flex; align-items: center; gap: 6px; }
+  .incoming .lbl i { width: 7px; height: 7px; border-radius: 50%; background: #4ade80; animation: blink 1s infinite; }
+  .incoming .main { display: flex; align-items: center; gap: 14px; margin-top: 12px; flex: 1; }
+  .ring { position: relative; width: 58px; height: 58px; flex: none; }
+  .ring .avatar { width: 58px; height: 58px; font-size: 20px; position: relative; z-index: 1; box-shadow: 0 0 0 3px rgba(255,255,255,.25); }
+  .ring::before, .ring::after { content: ""; position: absolute; inset: 0; border-radius: 50%; border: 2px solid rgba(255,255,255,.5); animation: pulse 1.8s ease-out infinite; }
+  .ring::after { animation-delay: .9s; }
+  .incoming .who { min-width: 0; flex: 1; }
+  .incoming .who b { display: block; font-size: 19px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .incoming .who span { font-size: 14px; opacity: .85; direction: ltr; unicode-bidi: isolate; display: inline-block; letter-spacing: .4px; }
+  .incoming .btnrow { display: flex; gap: 10px; margin-top: 12px; }
+  .rb { flex: 1; border: 0; border-radius: 14px; padding: 11px 0; font: inherit; font-weight: 700; font-size: 14px; color: #fff; cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center; gap: 7px; transition: transform .08s, filter .15s; }
+  .rb:hover { filter: brightness(1.08); } .rb:active { transform: scale(.97); }
+  .rb svg { width: 17px; height: 17px; }
+  .rb.answer { background: #22c55e; box-shadow: 0 6px 18px rgba(34,197,94,.4); }
+  .rb.reject { background: #ef4444; box-shadow: 0 6px 18px rgba(239,68,68,.35); }
+  .rb.save { flex: 0 0 46px; background: rgba(255,255,255,.15); }
+  .incoming .x { position: absolute; top: 8px; left: 8px; width: 26px; height: 26px; border: 0; border-radius: 8px; background: rgba(255,255,255,.12); color: #fff; cursor: pointer; display: grid; place-items: center; }
+  .incoming .x svg { width: 14px; height: 14px; }
+  @keyframes pulse { from { transform: scale(1); opacity: .8 } to { transform: scale(1.7); opacity: 0 } }
+  @keyframes blink { 50% { opacity: .3 } }
+  @keyframes slide { to { background-position: -200% 0 } }
+  @keyframes enter { from { transform: translateY(14px); opacity: 0 } to { transform: none; opacity: 1 } }
+  #root { height: 100%; animation: enter .22s ease; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script src="common.js"></script>
+<script>
+let P = null, timer = null, remaining = 0;
+const ICON_FOR = { success: 'check', error: 'alert', missed: 'missed', progress: 'phone', info: 'bell' };
+
+async function render(slot) {
+  if (!api) await new Promise(r => onApiReady(r));
+  P = await api.get_popup(slot);
+  if (!P) return;
+  applyTheme(P.theme);
+  const root = document.getElementById('root');
+  if (P.type === 'incoming') root.innerHTML = incomingHTML();
+  else if (P.type === 'offer') root.innerHTML = offerHTML();
+  else root.innerHTML = toastHTML();
+  hydrateIcons(root);
+  if (P.type !== 'incoming') requestAnimationFrame(() => api.popup_fit(P.slot, Math.ceil(root.firstElementChild.getBoundingClientRect().height) + 2));
+  root.querySelectorAll('[data-act]').forEach(b => b.onclick = () => doAct(b.dataset.act));
+  if (P.timeout) startTimer(P.timeout);
+  document.body.onmouseenter = () => stopTimer();
+  document.body.onmouseleave = () => { if (P.timeout) startTimer(Math.max(3, remaining)); };
+  document.onkeydown = e => {
+    if (e.key === 'Escape') close();
+    if (e.key === 'Enter' && P.type === 'offer') doAct('dial:' + P.items[0].number);
+  };
+}
+function head(title, kind) {
+  return `<div class="bar ${kind}"></div><div class="head"><span class="ic ${kind}">${svg(ICON_FOR[kind] || 'phone')}</span>
+    <b>${esc(title)}</b><button class="close" data-act="close">${svg('x')}</button></div>`;
+}
+function toastHTML() {
+  const acts = (P.actions || []).map(a =>
+    `<button class="btn ${a.style === 'primary' ? 'primary' : a.style === 'danger' ? 'danger' : ''}" data-act="${esc(a.action)}">${esc(a.label)}</button>`).join('');
+  const msg = esc(P.message).replace(/(\d[\d\-*#]{4,})/g, '<span class="num">$1</span>');
+  return `<div class="wrap">${head(P.title, P.kind)}<div class="msg">${msg}</div>${acts ? `<div class="actions">${acts}</div>` : ''}<div class="timer" id="tm"></div></div>`;
+}
+function offerHTML() {
+  const items = P.items.map(it => `<div class="item">${avatarHTML(it.name, it.number, true)}
+    <div class="t"><b>${esc(it.pretty)}</b>${it.name ? `<span>${esc(it.name)}</span>` : ''}</div>
+    <button class="dialbtn" data-act="dial:${esc(it.number)}">${svg('phone')}חייג</button></div>`).join('');
+  return `<div class="wrap">${head(P.title, 'info')}<div class="items">${items}</div><div class="timer" id="tm"></div></div>`;
+}
+function incomingHTML() {
+  return `<div class="incoming">
+    <button class="x" data-act="close" title="הסתר">${svg('x')}</button>
+    <div class="lbl"><i></i>שיחה נכנסת</div>
+    <div class="main"><div class="ring">${avatarHTML(P.name, P.number)}</div>
+      <div class="who"><b>${esc(P.name || P.pretty || 'מספר חסוי')}</b>${P.name ? `<span>${esc(P.pretty)}</span>` : ''}</div></div>
+    <div class="btnrow">
+      <button class="rb reject" data-act="reject">${svg('phoneoff')}דחה</button>
+      <button class="rb answer" data-act="answer">${svg('phone')}ענה</button>
+      ${!P.known && P.number ? `<button class="rb save" data-act="save" title="שמור כאיש קשר">${svg('useradd')}</button>` : ''}
+    </div></div>`;
+}
+function startTimer(sec) {
+  stopTimer(); remaining = sec; const tm = document.getElementById('tm'); const total = P.timeout;
+  timer = setInterval(() => {
+    remaining -= .1; if (tm) tm.style.width = Math.max(0, remaining / total * 100) + '%';
+    if (remaining <= 0) close();
+  }, 100);
+}
+function stopTimer() { clearInterval(timer); timer = null; }
+function close() { stopTimer(); api.close_popup(P.slot); }
+async function doAct(a) {
+  if (a === 'close') return close();
+  if (a.startsWith('dial:')) { await api.dial(a.slice(5)); return; }
+  if (a === 'update') { api.do_update(); return; }
+  if (a === 'save') { api.show_main('new:' + P.number); return close(); }
+  const r = await api.call_action(a);
+  if (r && !r.ok && r.error) { const m = document.querySelector('.msg'); if (m) m.textContent = r.error; }
+  if (a === 'hangup' || a === 'reject' || a === 'answer') close();
+}
+onApiReady(() => {});
+</script>
+</body>
+</html>
