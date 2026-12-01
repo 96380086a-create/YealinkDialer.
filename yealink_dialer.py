@@ -43,7 +43,7 @@ except Exception as _e:  # pragma: no cover
     webview = None
     _WEBVIEW_ERR = repr(_e)
 
-APP_VERSION = "2.0.0"
+APP_VERSION = "2.0.1"
 APP_NAME = "YealinkDialer"
 APP_TITLE = "חייגן Yealink"
 REPO = "96380086a-create/YealinkDialer."
@@ -802,6 +802,23 @@ class Api:
     def setup_phone_events(self):
         return self._app.setup_phone_events()
 
+    def test_popup(self):
+        port = self._app.cfg.get("event_port", 47652)
+        ip = local_ip_towards(self._app.cfg.get("phone_ip"))
+        try:
+            requests.get(f"http://{ip}:{port}/yl/incoming/test1/sip:0501234567@test/בדיקה", timeout=4)
+            time.sleep(3)
+            requests.get(f"http://{ip}:{port}/yl/established/test1/sip:0501234567@test/בדיקה", timeout=4)
+            requests.get(f"http://{ip}:{port}/yl/terminated/test1/sip:0501234567@test/בדיקה", timeout=4)
+            # מחיקת שיחת הבדיקה מההיסטוריה
+            st = self._app.store
+            with st.lock:
+                st.history = [h for h in st.history if h["number"] != "0501234567" or time.time() - h["ts"] > 30]
+                st.save_history()
+            return {"ok": True}
+        except Exception as e:
+            return {"ok": False, "error": f"התוכנה לא מצליחה לקבל אירועים בכתובת {ip}:{port} ({e})"}
+
     def register_tel(self):
         try:
             register_tel_handler()
@@ -931,6 +948,7 @@ class App:
         self.event_server = None
         self.event_error = ""
         self.update_info = None
+        self.last_event = None
 
     # ------------------------------------------------------------------ boot
     def run(self):
@@ -1029,7 +1047,7 @@ class App:
             "event_error": self.event_error,
             "connected": self.connected, "active_call": self.active_call,
             "last_dial": self.last_dial, "missed": self.store.unseen_missed(),
-            "update": self.update_info, "is_win": IS_WIN,
+            "update": self.update_info, "is_win": IS_WIN, "last_event": self.last_event,
             "hotkey_ok": keyboard is not None,
         }
 
@@ -1350,11 +1368,17 @@ class App:
 
     def on_phone_event(self, path, src_ip):
         phone_ip = (self.cfg.get("phone_ip") or "").split(":")[0]
-        if phone_ip and src_ip not in (phone_ip, "127.0.0.1") and not self.selftest:
+        mine = {"127.0.0.1", local_ip_towards(phone_ip)}
+        log.info("event from %s: %s", src_ip, path)
+        if phone_ip and src_ip != phone_ip and src_ip not in mine and not self.selftest:
+            log.info("ignored event from unknown source %s", src_ip)
             return
         ev = parse_event_path(path)
         if not ev:
             return
+        self.last_event = {"ts": time.time(), "event": ev["event"], "src": src_ip,
+                           "from_phone": src_ip == phone_ip}
+        self.refresh_ui("settings")
         e, num = ev["event"], ev["number"]
         key = ev["call_id"] or num
         name = self.store.name_for(num) or ev["display"] if num else ev["display"]

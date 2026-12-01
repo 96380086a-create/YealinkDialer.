@@ -280,8 +280,10 @@
       <h3><span data-icon="incoming"></span>שיחות נכנסות</h3>
       <p class="sub">כדי שהמחשב יקפיץ חלון כשמתקשרים, הטלפון צריך לדעת לאן לדווח. לחץ "הגדר בטלפון" והתוכנה תגדיר אותו אוטומטית. בפעם הראשונה Windows עשוי לשאול על חומת אש: לחץ "אפשר גישה".</p>
       <label class="switch">חלון קופץ בשיחה נכנסת<span class="tg"><input type="checkbox" id="s_incoming_popup"><span></span></span></label>
-      <div class="btns"><button class="btn primary" onclick="setupEvents()">הגדר בטלפון אוטומטית</button></div>
+      <div class="btns"><button class="btn primary" onclick="setupEvents()">הגדר בטלפון אוטומטית</button>
+        <button class="btn" onclick="testPopup()">בדיקת חלון</button></div>
       <div class="note" id="evNote"></div>
+      <div class="note show info" id="lastEv"></div>
       <details>
         <summary>הגדרה ידנית (אם האוטומטית לא עבדה)</summary>
         <p class="sub" style="margin-top:8px">בממשק הטלפון: <b>Features › Action URL</b>. העתק כל שורה לשדה המתאים ולחץ Confirm.</p>
@@ -580,6 +582,11 @@ async function fillSettings(keepInputs) {
   hydrateIcons($('urlList'));
   $('urlList').querySelectorAll('[data-copy]').forEach(b => b.onclick = () => { api.copy_text(b.dataset.copy); snack('הועתק'); });
   if (S.event_error) note('evNote', 'err', esc(S.event_error));
+  const le = S.last_event;
+  $('lastEv').className = 'note show ' + (le && le.from_phone ? 'ok' : 'info');
+  $('lastEv').innerHTML = le && le.from_phone
+    ? `✓ הטלפון מדווח למחשב. דיווח אחרון: ${timeLabel(le.ts)}`
+    : 'עדיין לא התקבל דיווח מהטלפון (מתעדכן אוטומטית כשמתקשרים או מחייגים מהטלפון).';
   const u = S.update;
   $('updBtn').style.display = u && u.available ? '' : 'none';
   if (u && u.available) note('updNote', 'info', `גרסה ${esc(u.version)} זמינה.`);
@@ -610,6 +617,12 @@ async function setupEvents() {
   const r = await api.setup_phone_events();
   if (r.ok) note('evNote', 'ok', '✓ ההגדרה נשלחה לטלפון. בקש ממישהו להתקשר אליך כדי לבדוק. אם לא קופץ חלון, השתמש בהגדרה הידנית למטה.');
   else note('evNote', 'err', '✕ ' + esc(r.error) + '<br>אפשר להגדיר ידנית (למטה).');
+}
+async function testPopup() {
+  note('evNote', 'info', 'אמור לקפוץ עכשיו חלון "שיחה נכנסת" בפינת המסך...');
+  const r = await api.test_popup();
+  if (r.ok) note('evNote', 'ok', '✓ התוכנה תקינה. אם החלון קפץ אבל בשיחה אמיתית לא, הבעיה בהגדרת הטלפון או בחומת האש.');
+  else note('evNote', 'err', '✕ ' + esc(r.error));
 }
 async function regTel() {
   const r = await api.register_tel();
