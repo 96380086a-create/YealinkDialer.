@@ -43,7 +43,7 @@ except Exception as _e:  # pragma: no cover
     webview = None
     _WEBVIEW_ERR = repr(_e)
 
-APP_VERSION = "2.1.0"
+APP_VERSION = "2.1.1"
 APP_NAME = "YealinkDialer"
 APP_TITLE = "חייגן Yealink"
 REPO = "96380086a-create/YealinkDialer."
@@ -705,6 +705,14 @@ def clipboard_seq():
         except Exception:
             return None
     return _fake_clip["seq"]
+
+
+def clean_env():
+    env = {k: v for k, v in os.environ.items()
+           if not k.upper().startswith(("_PYI_", "_MEI", "PYINSTALLER_"))
+           and k.upper() not in ("TCL_LIBRARY", "TK_LIBRARY")}
+    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    return env
 
 
 def launch_command():
@@ -1763,12 +1771,15 @@ class App:
             bat = os.path.join(os.environ.get("TEMP", DATA_DIR), "yealink_update.bat")
             with open(bat, "w", encoding="mbcs" if IS_WIN else "utf-8") as f:
                 f.write("@echo off\r\n"
-                        "ping 127.0.0.1 -n 3 >nul\r\n"
+                        "ping 127.0.0.1 -n 5 >nul\r\n"
                         ":retry\r\n"
                         f'move /y "{tmp}" "{exe}" >nul 2>nul || (ping 127.0.0.1 -n 2 >nul & goto retry)\r\n'
+                        "set PYINSTALLER_RESET_ENVIRONMENT=1\r\n"
                         f'start "" "{exe}"\r\n'
                         'del "%~f0"\r\n')
-            subprocess.Popen(["cmd", "/c", bat], creationflags=0x08000000, close_fds=True)
+            # סביבה נקייה: אחרת ה-exe החדש חושב שהוא תהליך-בן של הישן ומחפש את התיקייה הזמנית שלו
+            subprocess.Popen(["cmd", "/c", bat], creationflags=0x00000008, close_fds=True,
+                             env=clean_env(), cwd=os.path.dirname(exe))
             threading.Thread(target=lambda: (time.sleep(0.5), self.quit()), daemon=True).start()
             return {"ok": True}
         except Exception as e:
@@ -1836,6 +1847,15 @@ class App:
         except Exception as e:
             import traceback
             step("exception", False, traceback.format_exc())
+        if IS_WIN and getattr(sys, "frozen", False):
+            # בדיקת הפעלה-מחדש כמו אחרי עדכון: התהליך הנוכחי נסגר והחדש עולה אחריו
+            ping = os.path.join(os.path.dirname(out), "relaunch_ok.txt")
+            bat = os.path.join(os.environ.get("TEMP", DATA_DIR), "yd_relaunch_test.bat")
+            with open(bat, "w", encoding="mbcs") as f:
+                f.write("@echo off\r\nping 127.0.0.1 -n 6 >nul\r\nset PYINSTALLER_RESET_ENVIRONMENT=1\r\n"
+                        f'start "" "{sys.executable}" --ping "{ping}"\r\n')
+            subprocess.Popen(["cmd", "/c", bat], creationflags=0x00000008, close_fds=True,
+                             env=clean_env(), cwd=os.path.dirname(sys.executable))
         with open(out, "w", encoding="utf-8") as f:
             json.dump(res, f, ensure_ascii=False, indent=1)
         self.quit()
@@ -1846,6 +1866,10 @@ class App:
 # ============================================================================
 def main():
     args = sys.argv[1:]
+    if "--ping" in args:
+        with open(args[args.index("--ping") + 1], "w", encoding="utf-8") as f:
+            f.write("ok " + APP_VERSION)
+        return
     selftest = None
     if "--selftest" in args:
         i = args.index("--selftest")

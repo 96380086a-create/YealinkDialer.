@@ -44,6 +44,8 @@ jobs:
           if (Test-Path $out) { Get-Content $out -Encoding utf8 } else { Write-Error "no selftest output" }
           $r = Get-Content $out -Raw -Encoding utf8 | ConvertFrom-Json
           if (-not $r.ok) { Write-Error "selftest failed" }
+          Start-Sleep -Seconds 15
+          if (Test-Path C:\build\relaunch_ok.txt) { "relaunch: " + (Get-Content C:\build\relaunch_ok.txt) } else { Write-Error "relaunch after exit failed" }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
