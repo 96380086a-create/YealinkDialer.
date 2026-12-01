@@ -313,6 +313,7 @@
       <h3><span data-icon="incoming"></span>שיחות נכנסות</h3>
       <p class="sub">כדי שהמחשב יקפיץ חלון כשמתקשרים, הטלפון צריך לדעת לאן לדווח. לחץ "הגדר בטלפון" והתוכנה תגדיר אותו אוטומטית. בפעם הראשונה Windows עשוי לשאול על חומת אש: לחץ "אפשר גישה".</p>
       <label class="switch">חלון קופץ בשיחה נכנסת<span class="tg"><input type="checkbox" id="s_incoming_popup"><span></span></span></label>
+      <label class="switch"><div>חלון קטן בזמן שיחה<small>משך השיחה, מקלדת שלוחות והשתקה, בפינת המסך</small></div><span class="tg"><input type="checkbox" id="s_incall_popup"><span></span></span></label>
       <div class="btns"><button class="btn primary" onclick="setupEvents()">הגדר בטלפון אוטומטית</button>
         <button class="btn" onclick="testPopup()">בדיקת חלון</button></div>
       <div class="note" id="evNote"></div>
@@ -671,7 +672,7 @@ async function clearHistory() { if (confirm('לנקות את כל היסטורי
 
 /* ---------- הגדרות ---------- */
 const TXT = ['phone_ip', 'username', 'password', 'hotkey', 'prefix', 'event_port'];
-const CHK = ['https', 'clipboard_watch', 'confirm', 'incoming_popup', 'auto_update', 'ring_enable'];
+const CHK = ['https', 'clipboard_watch', 'confirm', 'incoming_popup', 'auto_update', 'ring_enable', 'incall_popup'];
 const KEYN = ['hangup', 'answer', 'reject', 'mute', 'hold', 'star', 'pound', 'swap'];
 async function fillSettings(keepInputs) {
   if (!S) await loadState();

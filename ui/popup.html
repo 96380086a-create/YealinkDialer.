@@ -63,6 +63,34 @@
   .sub2 { font-size: 11px; opacity: .7; text-align: center; margin-top: 6px; }
   .incoming .x { position: absolute; top: 8px; left: 8px; width: 26px; height: 26px; border: 0; border-radius: 8px; background: rgba(255,255,255,.12); color: #fff; cursor: pointer; display: grid; place-items: center; }
   .incoming .x svg { width: 14px; height: 14px; }
+  .incall { color: #fff; background: linear-gradient(140deg, #0f9f59, #0b7a6d); padding: 12px 12px 10px; }
+  .incall.isheld { background: linear-gradient(140deg, #d97706, #b45309); }
+  .ic-top { display: flex; align-items: center; gap: 10px; }
+  .ic-top .avatar { box-shadow: 0 0 0 2px rgba(255,255,255,.35); }
+  .ic-top .who { flex: 1; min-width: 0; }
+  .ic-top .who b { display: block; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ic-top .who > span { font-size: 12.5px; opacity: .9; }
+  #dur { font-weight: 700; font-variant-numeric: tabular-nums; }
+  .x2 { width: 26px; height: 26px; border: 0; border-radius: 8px; background: rgba(255,255,255,.14); color: #fff; cursor: pointer; display: grid; place-items: center; flex: none; align-self: flex-start; }
+  .x2 svg { width: 14px; height: 14px; }
+  .ic-btns { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-top: 10px; }
+  .cbtn { border: 0; border-radius: 12px; background: rgba(255,255,255,.16); color: #fff; cursor: pointer; padding: 7px 0 5px;
+    display: flex; flex-direction: column; align-items: center; gap: 2px; font: inherit; transition: background .15s; }
+  .cbtn:hover { background: rgba(255,255,255,.28); }
+  .cbtn.on { background: #fff; color: #0b7a6d; }
+  .cbtn.end { background: #ef4444; } .cbtn.end:hover { background: #dc2626; }
+  .cbtn svg { width: 17px; height: 17px; } .cbtn small { font-size: 10.5px; font-weight: 600; }
+  .ic-held { margin-top: 8px; display: flex; align-items: center; gap: 8px; background: rgba(0,0,0,.18); border-radius: 10px; padding: 6px 8px; font-size: 12.5px; }
+  .ic-held span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .mini { border: 0; border-radius: 8px; background: #fff; color: #b45309; font: inherit; font-size: 12px; font-weight: 700; padding: 4px 9px; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; }
+  .mini svg { width: 13px; height: 13px; }
+  .kp { margin-top: 10px; background: rgba(255,255,255,.12); border-radius: 14px; padding: 8px; }
+  .typed { text-align: center; direction: ltr; font-size: 20px; font-weight: 700; letter-spacing: 3px; min-height: 28px; margin-bottom: 6px; }
+  .typed span { font-size: 13px; letter-spacing: 0; opacity: .7; font-weight: 600; }
+  .kpg { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; direction: ltr; }
+  .pk { border: 0; border-radius: 11px; background: rgba(255,255,255,.92); color: #0f172a; font: inherit; font-size: 19px; font-weight: 600; padding: 8px 0; cursor: pointer; transition: transform .06s; }
+  .pk:active { transform: scale(.95); }
+  .pk.flash { background: #fde047; }
   @keyframes pulse { from { transform: scale(1); opacity: .8 } to { transform: scale(1.7); opacity: 0 } }
   @keyframes blink { 50% { opacity: .3 } }
   @keyframes slide { to { background-position: -200% 0 } }
@@ -85,11 +113,14 @@ async function render(slot) {
   const root = document.getElementById('root');
   if (P.type === 'incoming') root.innerHTML = incomingHTML();
   else if (P.type === 'waiting') root.innerHTML = waitingHTML();
+  else if (P.type === 'incall') root.innerHTML = incallHTML();
   else if (P.type === 'offer') root.innerHTML = offerHTML();
   else root.innerHTML = toastHTML();
   hydrateIcons(root);
-  if (P.type !== 'incoming' && P.type !== 'waiting') requestAnimationFrame(() => api.popup_fit(P.slot, Math.ceil(root.firstElementChild.getBoundingClientRect().height) + 2));
+  if (P.type !== 'incoming' && P.type !== 'waiting') fit();
+  if (P.type === 'incall') startDur();
   root.querySelectorAll('[data-act]').forEach(b => b.onclick = () => doAct(b.dataset.act));
+  if (P.type === 'incall') bindIncall();
   if (P.timeout) startTimer(P.timeout);
   document.body.onmouseenter = () => stopTimer();
   document.body.onmouseleave = () => { if (P.timeout) startTimer(Math.max(3, remaining)); };
@@ -98,6 +129,65 @@ async function render(slot) {
     if (e.key === 'Enter' && P.type === 'offer') doAct('dial:' + P.items[0].number);
   };
 }
+function fit() { requestAnimationFrame(() => api.popup_fit(P.slot, Math.ceil(document.getElementById('root').firstElementChild.getBoundingClientRect().height) + 2, P.pid)); }
+
+/* ---------- שיחה פעילה ---------- */
+let kpOpen = false, durTimer = null, typed = '';
+function incallHTML() {
+  const o = P.other;
+  const keys = ['1','2','3','4','5','6','7','8','9','*','0','#'];
+  return `<div class="incall ${P.held ? 'isheld' : ''}">
+    <div class="ic-top">
+      ${avatarHTML(P.name, P.number, true)}
+      <div class="who"><b>${esc(P.name || P.pretty)}</b>
+        <span>${P.held ? '⏸ בהמתנה · ' : ''}${P.name ? `<span class="num">${esc(P.pretty)}</span> · ` : ''}<span id="dur" class="num">0:00</span></span></div>
+      <button class="x2" data-act="hide" title="הסתר עד השיחה הבאה">${svg('x')}</button>
+    </div>
+    <div class="ic-btns">
+      <button class="cbtn ${kpOpen ? 'on' : ''}" data-act="keypad" title="מקלדת שלוחות">${svg('keypad')}<small>שלוחות</small></button>
+      <button class="cbtn" data-act="mute" title="השתק">${svg('micoff')}<small>השתק</small></button>
+      <button class="cbtn" data-act="${P.held ? 'resume' : 'hold'}" title="${P.held ? 'החזר' : 'המתנה'}">${svg('pause')}<small>${P.held ? 'החזר' : 'המתנה'}</small></button>
+      <button class="cbtn end" data-act="hangup" title="נתק">${svg('phoneoff')}<small>נתק</small></button>
+    </div>
+    ${o ? `<div class="ic-held"><span>⏸ בהמתנה: <b>${esc(o.name || o.pretty)}</b></span><button class="mini" data-act="swap">${svg('refresh')} החלף</button></div>` : ''}
+    ${kpOpen ? `<div class="kp"><div class="typed" id="typed">${esc(typed) || '<span>הקש שלוחה</span>'}</div>
+      <div class="kpg">${keys.map(k => `<button class="pk" data-k="${k}">${k}</button>`).join('')}</div></div>` : ''}
+  </div>`;
+}
+function startDur() {
+  clearInterval(durTimer);
+  const t = () => { const d = document.getElementById('dur'); if (d && P.since) d.textContent = fmtDur(Date.now() / 1000 - P.since); };
+  t(); durTimer = setInterval(t, 1000);
+}
+function bindIncall() {
+  document.querySelectorAll('.pk').forEach(b => b.onclick = () => tone(b.dataset.k));
+}
+async function tone(k) {
+  typed = (typed + k).slice(-16);
+  const el = document.getElementById('typed'); if (el) el.textContent = typed;
+  const b = document.querySelector(`.pk[data-k="${CSS.escape(k)}"]`);
+  if (b) { b.classList.add('flash'); setTimeout(() => b.classList.remove('flash'), 150); }
+  const r = await api.send_dtmf(k);
+  if (r && !r.ok && el) el.textContent = r.error || 'שגיאה';
+}
+function toggleKeypad() { kpOpen = !kpOpen; rerender(); }
+function rerender() {
+  const root = document.getElementById('root');
+  root.innerHTML = incallHTML(); hydrateIcons(root);
+  root.querySelectorAll('[data-act]').forEach(b => b.onclick = () => doAct(b.dataset.act));
+  bindIncall(); startDur(); fit();
+}
+async function update() {          // נקרא מ-Python כשמצב השיחה משתנה
+  const n = await api.get_popup(P.slot);
+  if (!n) return;
+  if (n.number !== P.number) typed = '';
+  P = n; applyTheme(P.theme); rerender();
+}
+document.addEventListener('keydown', e => {
+  if (!P || P.type !== 'incall' || !kpOpen) return;
+  if (/^[0-9*#]$/.test(e.key)) { e.preventDefault(); tone(e.key); }
+});
+
 function head(title, kind) {
   return `<div class="bar ${kind}"></div><div class="head"><span class="ic ${kind}">${svg(ICON_FOR[kind] || 'phone')}</span>
     <b>${esc(title)}</b><button class="close" data-act="close">${svg('x')}</button></div>`;
@@ -147,15 +237,17 @@ function startTimer(sec) {
   }, 100);
 }
 function stopTimer() { clearInterval(timer); timer = null; }
-function close() { stopTimer(); api.close_popup(P.slot); }
+function close() { stopTimer(); api.close_popup(P.slot, P.pid); }
 async function doAct(a) {
   if (a === 'close') return close();
   if (a.startsWith('dial:')) { await api.dial(a.slice(5)); return; }
   if (a === 'update') { api.do_update(); return; }
-  if (a === 'keypad') { api.show_main('dtmf'); return; }
+  if (a === 'keypad') { if (P.type === 'incall') toggleKeypad(); else api.show_main('dtmf'); return; }
+  if (a === 'hide') { api.hide_incall(); return; }
   if (a === 'save') { api.show_main('new:' + P.number); return close(); }
   const r = await api.call_action(a);
   if (r && !r.ok && r.error) { const m = document.querySelector('.msg'); if (m) m.textContent = r.error; }
+  if (P.type === 'incall') return;  // החלון יתעדכן/ייסגר לפי דיווח הטלפון
   if (['hangup', 'reject', 'answer', 'hangup_answer'].includes(a)) close();
 }
 onApiReady(() => {});

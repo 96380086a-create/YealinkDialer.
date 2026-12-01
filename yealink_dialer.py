@@ -43,7 +43,7 @@ except Exception as _e:  # pragma: no cover
     webview = None
     _WEBVIEW_ERR = repr(_e)
 
-APP_VERSION = "2.2.0"
+APP_VERSION = "2.3.0"
 APP_NAME = "YealinkDialer"
 APP_TITLE = "חייגן Yealink"
 REPO = "96380086a-create/YealinkDialer."
@@ -84,6 +84,7 @@ DEFAULTS = {
     "auto_update": True,
     "seen_allow_hint": False,
     "ring_enable": True,
+    "incall_popup": True,      # חלון קטן בזמן שיחה: משך + מקלדת שלוחות
     "ring_file": "",           # קובץ WAV מותאם (ריק = צלצול מובנה)
     "ring_volume": 70,
     "duck_mode": "mute",       # off / lower / mute - מוזיקה ושאר צלילים במחשב
@@ -1158,11 +1159,22 @@ class Api:
     def call_action(self, name):
         return self._app.call_action(name)
 
-    def close_popup(self, slot):
+    def close_popup(self, slot, pid=None):
+        cur = self._app.popup_payloads.get(slot)
+        if pid is not None and cur and cur.get("pid") != pid:
+            return  # חלון ישן מנסה לסגור חלון חדש יותר
         self._app.close_popup(slot)
 
-    def popup_fit(self, slot, height):
+    def popup_fit(self, slot, height, pid=None):
+        cur = self._app.popup_payloads.get(slot)
+        if pid is not None and cur and cur.get("pid") != pid:
+            return
         self._app.popup_fit(slot, height)
+
+    def hide_incall(self):
+        self._app.incall_hidden = True
+        self._app.close_popup("call")
+        return True
 
     def show_main(self, tab="dial"):
         self._app.show_main(tab)
@@ -1320,6 +1332,7 @@ class App:
         self.suppress_clip_until = 0
         self.calls = {}             # key -> info
         self.call_lock = threading.RLock()
+        self.incall_hidden = False
         self.active_call = None
         self.last_dial = None
         self.connected = None
@@ -1468,6 +1481,7 @@ class App:
             width = 372
             x, y = self._popup_xy(slot, height)
             payload["_h"] = height
+            payload["pid"] = self._popup_seq + 1
             url = os.path.join(UI_DIR, "popup.html")
             kwargs = dict(url=url, js_api=self.api, width=width, height=height, x=x, y=y,
                           frameless=True, on_top=True, resizable=False, focus=focus,
@@ -1924,6 +1938,8 @@ class App:
 
     def _handle_event(self, e, key, num, name, ev):
         now = time.time()
+        if not self.calls:
+            self.incall_hidden = False
         if e == "incoming":
             waiting = bool(self._answered())
             self.calls[key] = {"key": key, "call_id": ev["call_id"], "number": num, "name": name,
@@ -1962,7 +1978,6 @@ class App:
             info.setdefault("est", now)
             if self.ducker and self.cfg.get("duck_when") == "answer":
                 self.ducker.duck(self.cfg.get("duck_mode"))
-            self.close_popup("call")
         elif e in ("hold", "unhold"):
             info = self.calls.get(key) or self._find_call(num)
             if info is None and len(self._answered()) == 1:
@@ -1977,8 +1992,6 @@ class App:
             info = self.calls.pop(key, None) or self._pop_call(num)
             if info is None and len(self.calls) == 1:
                 info = self.calls.pop(next(iter(self.calls)))
-            if info and not self._ringing():
-                self.close_popup("call")
             if info:
                 dur = int(now - info["est"]) if info.get("answered") and info.get("est") else None
                 if info.get("dir") == "in":
@@ -1993,11 +2006,37 @@ class App:
                                                        "style": "primary"}], timeout=30)
                 else:
                     self.store.update_last_out(info["number"], dur)
-            if not self.calls:
-                self.close_popup("call")
             self.refresh_ui("history")
         self._recompute_active()
         self._audio_after_change()
+        self._sync_call_popup()
+
+    def _incall_payload(self):
+        cv = self.calls_view()
+        if not cv:
+            return None
+        ac = self.active_call or {}
+        main = next((c for c in cv if c["number"] == ac.get("number")), cv[-1])
+        held = [c for c in cv if c is not main and c["held"]]
+        return {"type": "incall", "number": main["number"], "pretty": main["pretty"], "name": main["name"],
+                "since": main["since"], "held": main["held"], "dir": main["dir"],
+                "other": held[0] if held else None}
+
+    def _sync_call_popup(self):
+        """אחרי כל אירוע: חלון צלצול / שיחה ממתינה / שיחה פעילה / סגירה."""
+        if self._ringing():
+            return  # חלון צלצול או שיחה ממתינה כבר מוצג
+        payload = self._incall_payload()
+        if not payload or not self.cfg.get("incall_popup", True) or self.incall_hidden:
+            if self.popup_payloads.get("call", {}).get("type") in ("incall", "incoming", "waiting") or not payload:
+                self.close_popup("call")
+            return
+        cur = self.popup_payloads.get("call")
+        if cur and cur.get("type") == "incall" and "call" in self.popups:
+            cur.update(payload)
+            self.js("update()", self.popups["call"])
+        else:
+            self.popup("call", payload, 128)
 
     def _find_call(self, num):
         k = digits_key(num)
@@ -2032,7 +2071,8 @@ class App:
             if k in data:
                 v = data[k]
                 self.cfg[k] = v if k == "password" else str(v).strip()
-        for k in ("https", "clipboard_watch", "confirm", "incoming_popup", "auto_update", "ring_enable"):
+        for k in ("https", "clipboard_watch", "confirm", "incoming_popup", "auto_update", "ring_enable",
+                  "incall_popup"):
             if k in data:
                 self.cfg[k] = bool(data[k])
         if "ring_volume" in data:
@@ -2199,8 +2239,16 @@ class App:
             g = lambda path: requests.get(base + path, timeout=5)
             g("/incoming/A1/sip:0521111111@x/A"); time.sleep(1.2)
             ring_on = self.ringer.playing
-            g("/established/A1/sip:0521111111@x/A"); time.sleep(0.8)
+            g("/established/A1/sip:0521111111@x/A"); time.sleep(3)
             ring_off = not self.ringer.playing
+            ip = self.popup_payloads.get("call", {})
+            itxt = self.popups["call"].evaluate_js("document.body.innerText") if self.popups.get("call") else ""
+            step("in-call popup with timer", ip.get("type") == "incall" and re.search(r"\d+:\d\d", itxt or ""), itxt)
+            if self.popups.get("call"):
+                self.popups["call"].evaluate_js("toggleKeypad()")
+                time.sleep(1.5)
+                nk = self.popups["call"].evaluate_js("document.querySelectorAll('.pk').length")
+                step("in-call keypad opens", int(nk or 0) == 12, nk)
             g("/incoming/B2/sip:0532222222@x/B"); time.sleep(3)
             wp = self.popup_payloads.get("call", {})
             wtxt = self.popups["call"].evaluate_js("document.body.innerText") if self.popups.get("call") else ""
@@ -2215,8 +2263,9 @@ class App:
             g("/terminated/B2/sip:0532222222@x/B"); time.sleep(0.8)
             cv2 = self.calls_view()
             step("held call remains after other ends", len(cv2) == 1 and cv2[0]["number"] == "0521111111", cv2)
-            g("/terminated/A1/sip:0521111111@x/A"); time.sleep(0.8)
+            g("/terminated/A1/sip:0521111111@x/A"); time.sleep(1.5)
             step("all calls cleared", not self.calls and self.active_call is None, self.calls)
+            step("in-call popup closed", "call" not in self.popups, list(self.popups))
             self.js("go('history')")
             time.sleep(1.5)
             hn = self.main_win.evaluate_js("document.querySelectorAll('#historyList .row').length")
