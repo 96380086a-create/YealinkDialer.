@@ -942,12 +942,8 @@ class App:
             min_size=(390, 600), hidden=self.start_hidden and not self.selftest,
             background_color="#F4F6FA")
         self.main_win.events.closing += self._on_main_closing
-        icon = None
-        try:
-            os.makedirs(DATA_DIR, exist_ok=True)
-            icon = os.path.join(DATA_DIR, "icon.png")
-            make_icon(256).save(icon)
-        except Exception:
+        icon = os.path.join(UI_DIR, "icon.ico")
+        if not os.path.exists(icon):
             icon = None
         kwargs = {"func": self.boot, "private_mode": False,
                   "storage_path": os.path.join(DATA_DIR, "webview")}

@@ -32,7 +32,7 @@ jobs:
           Get-Content "$env:APPDATA\YealinkDialer\app.log" -Encoding utf8 -ErrorAction SilentlyContinue
           Remove-Item "$env:APPDATA\YealinkDialer" -Recurse -Force -ErrorAction SilentlyContinue
       - name: Build
-        run: python -m PyInstaller --noconfirm --onefile --noconsole --name YealinkDialer --add-data "ui;ui" --collect-all webview yealink_dialer.py
+        run: python -m PyInstaller --noconfirm --onefile --noconsole --name YealinkDialer --icon ui\icon.ico --add-data "ui;ui" --collect-all webview yealink_dialer.py
       - name: Self-test on Windows (real window, popups, events)
         run: |
           $out = "C:\build\selftest.json"
