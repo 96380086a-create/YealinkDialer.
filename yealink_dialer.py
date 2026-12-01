@@ -36,10 +36,12 @@ try:
 except Exception:  # pragma: no cover
     pystray = None
 
+_WEBVIEW_ERR = ""
 try:
     import webview
-except Exception:  # pragma: no cover
+except Exception as _e:  # pragma: no cover
     webview = None
+    _WEBVIEW_ERR = repr(_e)
 
 APP_VERSION = "2.0.0"
 APP_NAME = "YealinkDialer"
@@ -923,6 +925,8 @@ class App:
 
     # ------------------------------------------------------------------ boot
     def run(self):
+        if webview is None:
+            raise RuntimeError("pywebview failed to import: " + _WEBVIEW_ERR)
         page = os.path.join(UI_DIR, "index.html")
         self.main_win = webview.create_window(
             APP_TITLE, url=page, js_api=self.api, width=440, height=720,
@@ -1620,4 +1624,29 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except SystemExit:
+        raise
+    except BaseException:
+        import traceback
+        tb = traceback.format_exc()
+        try:
+            os.makedirs(DATA_DIR, exist_ok=True)
+            with open(os.path.join(DATA_DIR, "crash.log"), "a", encoding="utf-8") as f:
+                f.write(time.strftime("%Y-%m-%d %H:%M:%S") + "\n" + tb + "\n")
+        except Exception:
+            pass
+        if "--selftest" in sys.argv:
+            try:
+                out = sys.argv[sys.argv.index("--selftest") + 1]
+                with open(out, "w", encoding="utf-8") as f:
+                    json.dump({"ok": False, "steps": [{"name": "crash", "ok": False, "info": tb}]}, f)
+            except Exception:
+                pass
+        if IS_WIN and "--selftest" not in sys.argv:
+            try:
+                ctypes.windll.user32.MessageBoxW(None, "התוכנה נתקלה בשגיאה:\n\n" + tb[-900:], APP_TITLE, 0x10)
+            except Exception:
+                pass
+        sys.exit(1)

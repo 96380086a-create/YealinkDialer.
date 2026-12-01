@@ -31,6 +31,8 @@ jobs:
           $out = "C:\build\selftest.json"
           $p = Start-Process -FilePath dist\YealinkDialer.exe -ArgumentList "--selftest", $out -PassThru
           if (-not $p.WaitForExit(120000)) { $p.Kill(); Write-Error "selftest timeout" }
+          $crash = "$env:APPDATA\YealinkDialer\crash.log"
+          if (Test-Path $crash) { Get-Content $crash -Encoding utf8 }
           if (Test-Path $out) { Get-Content $out -Encoding utf8 } else { Write-Error "no selftest output" }
           $r = Get-Content $out -Raw -Encoding utf8 | ConvertFrom-Json
           if (-not $r.ok) { Write-Error "selftest failed" }
