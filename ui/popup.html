@@ -56,6 +56,11 @@
   .rb.answer { background: #22c55e; box-shadow: 0 6px 18px rgba(34,197,94,.4); }
   .rb.reject { background: #ef4444; box-shadow: 0 6px 18px rgba(239,68,68,.35); }
   .rb.save { flex: 0 0 46px; background: rgba(255,255,255,.15); }
+  .incoming.waiting { background: radial-gradient(120% 140% at 85% 0%, #b45309 0%, #7c2d12 60%, #451a03 100%); }
+  .incoming.waiting .lbl i { background: #fbbf24; }
+  .incoming.waiting .main { margin-top: 8px; }
+  .rb.end2 { background: rgba(255,255,255,.16); font-size: 13px; }
+  .sub2 { font-size: 11px; opacity: .7; text-align: center; margin-top: 6px; }
   .incoming .x { position: absolute; top: 8px; left: 8px; width: 26px; height: 26px; border: 0; border-radius: 8px; background: rgba(255,255,255,.12); color: #fff; cursor: pointer; display: grid; place-items: center; }
   .incoming .x svg { width: 14px; height: 14px; }
   @keyframes pulse { from { transform: scale(1); opacity: .8 } to { transform: scale(1.7); opacity: 0 } }
@@ -79,10 +84,11 @@ async function render(slot) {
   applyTheme(P.theme);
   const root = document.getElementById('root');
   if (P.type === 'incoming') root.innerHTML = incomingHTML();
+  else if (P.type === 'waiting') root.innerHTML = waitingHTML();
   else if (P.type === 'offer') root.innerHTML = offerHTML();
   else root.innerHTML = toastHTML();
   hydrateIcons(root);
-  if (P.type !== 'incoming') requestAnimationFrame(() => api.popup_fit(P.slot, Math.ceil(root.firstElementChild.getBoundingClientRect().height) + 2));
+  if (P.type !== 'incoming' && P.type !== 'waiting') requestAnimationFrame(() => api.popup_fit(P.slot, Math.ceil(root.firstElementChild.getBoundingClientRect().height) + 2));
   root.querySelectorAll('[data-act]').forEach(b => b.onclick = () => doAct(b.dataset.act));
   if (P.timeout) startTimer(P.timeout);
   document.body.onmouseenter = () => stopTimer();
@@ -120,6 +126,19 @@ function incomingHTML() {
       ${!P.known && P.number ? `<button class="rb save" data-act="save" title="שמור כאיש קשר">${svg('useradd')}</button>` : ''}
     </div></div>`;
 }
+function waitingHTML() {
+  return `<div class="incoming waiting">
+    <button class="x" data-act="close" title="הסתר">${svg('x')}</button>
+    <div class="lbl"><i></i>שיחה ממתינה · אתה בשיחה אחרת</div>
+    <div class="main"><div class="ring">${avatarHTML(P.name, P.number)}</div>
+      <div class="who"><b>${esc(P.name || P.pretty || 'מספר חסוי')}</b>${P.name ? `<span>${esc(P.pretty)}</span>` : ''}</div></div>
+    <div class="btnrow">
+      <button class="rb reject" data-act="reject" title="דחה את השיחה הממתינה">${svg('phoneoff')}דחה</button>
+      <button class="rb end2" data-act="hangup_answer" title="נתק את השיחה הנוכחית וענה">נתק וענה</button>
+      <button class="rb answer" data-act="answer" title="ענה; השיחה הנוכחית תעבור להמתנה">${svg('phone')}ענה</button>
+    </div>
+    <div class="sub2">"ענה" מעביר את השיחה הנוכחית להמתנה</div></div>`;
+}
 function startTimer(sec) {
   stopTimer(); remaining = sec; const tm = document.getElementById('tm'); const total = P.timeout;
   timer = setInterval(() => {
@@ -137,7 +156,7 @@ async function doAct(a) {
   if (a === 'save') { api.show_main('new:' + P.number); return close(); }
   const r = await api.call_action(a);
   if (r && !r.ok && r.error) { const m = document.querySelector('.msg'); if (m) m.textContent = r.error; }
-  if (a === 'hangup' || a === 'reject' || a === 'answer') close();
+  if (['hangup', 'reject', 'answer', 'hangup_answer'].includes(a)) close();
 }
 onApiReady(() => {});
 </script>

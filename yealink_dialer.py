@@ -43,7 +43,7 @@ except Exception as _e:  # pragma: no cover
     webview = None
     _WEBVIEW_ERR = repr(_e)
 
-APP_VERSION = "2.1.2"
+APP_VERSION = "2.2.0"
 APP_NAME = "YealinkDialer"
 APP_TITLE = "חייגן Yealink"
 REPO = "96380086a-create/YealinkDialer."
@@ -83,23 +83,33 @@ DEFAULTS = {
     "event_port": 47652,
     "auto_update": True,
     "seen_allow_hint": False,
+    "ring_enable": True,
+    "ring_file": "",           # קובץ WAV מותאם (ריק = צלצול מובנה)
+    "ring_volume": 70,
+    "duck_mode": "mute",       # off / lower / mute - מוזיקה ושאר צלילים במחשב
+    "duck_when": "ring",       # ring / answer
     # שמות המקשים שנשלחים לטלפון (ניתן לשנות אם הקושחה שונה)
     "keys": {"hangup": "CALLEND", "answer": "OK", "reject": "X",
-             "mute": "MUTE", "hold": "F_HOLD", "star": "STAR", "pound": "POUND"},
+             "mute": "MUTE", "hold": "F_HOLD", "star": "STAR", "pound": "POUND",
+             "swap": "ASW:{held_id}"},
 }
 
-EVENTS = ["incoming", "outgoing", "established", "terminated"]
+EVENTS = ["incoming", "outgoing", "established", "terminated", "hold", "unhold"]
 EVENT_PARAMS = {
     "incoming": "action_url.incoming_call",
     "outgoing": "action_url.outgoing_call",
     "established": "action_url.call_established",
     "terminated": "action_url.call_terminated",
+    "hold": "action_url.hold",
+    "unhold": "action_url.unhold",
 }
 EVENT_LABELS = {
     "incoming": "Incoming Call",
     "outgoing": "Outgoing Call",
     "established": "Established",
     "terminated": "Terminated",
+    "hold": "Hold",
+    "unhold": "UnHold",
 }
 
 
@@ -799,6 +809,220 @@ def make_icon(size=64, badge=False):
 
 
 # ============================================================================
+# צלצול במחשב
+# ============================================================================
+def _write_default_ring(path):
+    """צלצול מובנה נעים: שלושה צלילים עולים, פעמיים, ואז הפסקה."""
+    import math, wave, struct
+    sr = 22050
+    frames = []
+    notes = [659.25, 783.99, 987.77]
+    for _rep in range(2):
+        for f in notes:
+            n = int(sr * 0.14)
+            for i in range(n):
+                t = i / sr
+                env = math.exp(-t * 9) * min(1.0, i / 120)
+                v = env * (0.7 * math.sin(2 * math.pi * f * t) + 0.3 * math.sin(4 * math.pi * f * t))
+                frames.append(v)
+        frames.extend([0.0] * int(sr * 0.18))
+    frames.extend([0.0] * int(sr * 1.4))
+    with wave.open(path, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(sr)
+        w.writeframes(b"".join(struct.pack("<h", int(max(-1, min(1, x)) * 30000)) for x in frames))
+
+
+def _scaled_wav(src, dst, volume):
+    """מעתיק קובץ WAV ומנמיך לעוצמה המבוקשת (0-100). רק 16 ביט; אחרת מעתיק כמו שהוא."""
+    import wave, array, shutil
+    try:
+        with wave.open(src, "rb") as r:
+            params = r.getparams()
+            data = r.readframes(r.getnframes())
+        if params.sampwidth != 2:
+            shutil.copyfile(src, dst)
+            return
+        a = array.array("h", data)
+        if sys.byteorder == "big":
+            a.byteswap()
+        k = max(0.0, min(1.0, volume / 100.0)) ** 1.6
+        for i in range(len(a)):
+            a[i] = int(a[i] * k)
+        if sys.byteorder == "big":
+            a.byteswap()
+        with wave.open(dst, "wb") as w:
+            w.setparams(params)
+            w.writeframes(a.tobytes())
+    except Exception:
+        shutil.copyfile(src, dst)
+
+
+class Ringer:
+    def __init__(self, app):
+        self.app = app
+        self.playing = False
+        self.lock = threading.Lock()
+        self._stop_timer = None
+        self.path = os.path.join(DATA_DIR, "ring_play.wav")
+        self._sig = None
+
+    def _prepare(self):
+        cfg = self.app.cfg
+        src = cfg.get("ring_file") or ""
+        if not (src and os.path.exists(src) and src.lower().endswith(".wav")):
+            src = os.path.join(DATA_DIR, "ring_default.wav")
+            if not os.path.exists(src):
+                os.makedirs(DATA_DIR, exist_ok=True)
+                _write_default_ring(src)
+        sig = (src, os.path.getmtime(src), cfg.get("ring_volume", 70))
+        if sig != self._sig or not os.path.exists(self.path):
+            _scaled_wav(src, self.path, cfg.get("ring_volume", 70))
+            self._sig = sig
+
+    def start(self, max_seconds=60):
+        if not IS_WIN:
+            self.playing = True
+            return
+        with self.lock:
+            try:
+                import winsound
+                self.playing = True
+                self._prepare()
+                winsound.PlaySound(self.path, winsound.SND_FILENAME | winsound.SND_ASYNC |
+                                   winsound.SND_LOOP | winsound.SND_NODEFAULT)
+                self.playing = True
+            except Exception as e:
+                log.info("ring failed: %s", e)
+            if self._stop_timer:
+                self._stop_timer.cancel()
+            self._stop_timer = threading.Timer(max_seconds, self.stop)
+            self._stop_timer.daemon = True
+            self._stop_timer.start()
+
+    def stop(self):
+        with self.lock:
+            if self._stop_timer:
+                self._stop_timer.cancel()
+                self._stop_timer = None
+            if not self.playing:
+                return
+            self.playing = False
+            if IS_WIN:
+                try:
+                    import winsound
+                    winsound.PlaySound(None, 0)
+                except Exception:
+                    pass
+
+    def beep(self):
+        """צליל קצר לשיחה ממתינה."""
+        if not IS_WIN:
+            return
+        def run():
+            try:
+                import winsound
+                winsound.Beep(880, 120)
+                time.sleep(0.08)
+                winsound.Beep(880, 120)
+            except Exception:
+                pass
+        threading.Thread(target=run, daemon=True).start()
+
+
+class AudioDucker:
+    """משתיק/מנמיך צלילים של תוכנות אחרות (מוזיקה, יוטיוב וכו') ומחזיר אחר כך."""
+
+    def __init__(self):
+        self.q = queue.Queue()
+        self.saved = []      # [(pid, name, volume, mute)]
+        self.active = False
+        threading.Thread(target=self._worker, daemon=True).start()
+
+    def duck(self, mode):
+        if mode in ("lower", "mute"):
+            self.q.put(("duck", mode))
+
+    def restore(self):
+        self.q.put(("restore", None))
+
+    def _worker(self):
+        try:
+            import comtypes
+            comtypes.CoInitialize()
+        except Exception:
+            pass
+        while True:
+            op, arg = self.q.get()
+            try:
+                if op == "duck":
+                    self._duck(arg)
+                else:
+                    self._restore()
+            except Exception as e:
+                log.info("ducker %s failed: %s", op, e)
+
+    @staticmethod
+    def _sessions():
+        from pycaw.pycaw import AudioUtilities
+        return AudioUtilities.GetAllSessions()
+
+    @staticmethod
+    def _peak(sess):
+        try:
+            try:
+                from pycaw.pycaw import IAudioMeterInformation
+            except ImportError:
+                from pycaw.api.endpointvolume import IAudioMeterInformation
+            m = sess._ctl.QueryInterface(IAudioMeterInformation)
+            return max(m.GetPeakValue() for _ in range(1)) if m else 0.0
+        except Exception:
+            return 0.0
+
+    def _duck(self, mode):
+        if self.active:
+            return
+        me = os.getpid()
+        peaks = {}
+        for _ in range(4):
+            for s in self._sessions():
+                if s.Process is None or s.Process.pid == me:
+                    continue
+                pk = self._peak(s)
+                peaks[s.Process.pid] = max(peaks.get(s.Process.pid, 0.0), pk)
+            time.sleep(0.06)
+        self.saved = []
+        for s in self._sessions():
+            if s.Process is None or s.Process.pid == me:
+                continue
+            if peaks.get(s.Process.pid, 0.0) < 0.0008:
+                continue
+            v = s.SimpleAudioVolume
+            self.saved.append((s.Process.pid, s.Process.name(), v.GetMasterVolume(), v.GetMute()))
+            if mode == "mute":
+                v.SetMute(1, None)
+            else:
+                v.SetMasterVolume(max(0.0, v.GetMasterVolume() * 0.2), None)
+        self.active = True
+        log.info("ducked %s", [x[1] for x in self.saved])
+
+    def _restore(self):
+        if not self.active:
+            return
+        byid = {pid: (vol, mute) for pid, _n, vol, mute in self.saved}
+        for s in self._sessions():
+            if s.Process is None or s.Process.pid not in byid:
+                continue
+            vol, mute = byid[s.Process.pid]
+            v = s.SimpleAudioVolume
+            v.SetMasterVolume(vol, None)
+            v.SetMute(mute, None)
+        self.saved = []
+        self.active = False
+
+
+# ============================================================================
 # שרת אירועים מהטלפון (Action URL)
 # ============================================================================
 class EventServer(threading.Thread):
@@ -892,6 +1116,44 @@ class Api:
 
     def send_dtmf(self, digits):
         return self._app.send_dtmf(digits)
+
+    def test_ring(self):
+        return self._app.test_ring()
+
+    def stop_ring(self):
+        self._app.ringer.stop()
+        return True
+
+    def pick_ring_file(self):
+        win = self._app.main_win
+        types = ("קובץ צליל WAV (*.wav)",)
+        try:
+            res = win.create_file_dialog(webview.FileDialog.OPEN, file_types=types)
+        except Exception:
+            res = win.create_file_dialog(webview.OPEN_DIALOG, file_types=types)
+        if not res:
+            return {"ok": False, "cancel": True}
+        path = res[0] if isinstance(res, (list, tuple)) else res
+        if not path.lower().endswith(".wav"):
+            return {"ok": False, "error": "יש לבחור קובץ WAV"}
+        try:
+            import wave
+            with wave.open(path, "rb") as w:
+                w.getnframes()
+        except Exception:
+            return {"ok": False, "error": "הקובץ אינו WAV תקין"}
+        os.makedirs(DATA_DIR, exist_ok=True)
+        dst = os.path.join(DATA_DIR, "ring_custom.wav")
+        import shutil
+        shutil.copyfile(path, dst)
+        self._app.cfg["ring_file"] = dst
+        save_config(self._app.cfg)
+        return {"ok": True, "name": os.path.basename(path)}
+
+    def reset_ring_file(self):
+        self._app.cfg["ring_file"] = ""
+        save_config(self._app.cfg)
+        return True
 
     def call_action(self, name):
         return self._app.call_action(name)
@@ -1057,6 +1319,7 @@ class App:
         self.last_seq = clipboard_seq()
         self.suppress_clip_until = 0
         self.calls = {}             # key -> info
+        self.call_lock = threading.RLock()
         self.active_call = None
         self.last_dial = None
         self.connected = None
@@ -1064,6 +1327,8 @@ class App:
         self.event_error = ""
         self.update_info = None
         self.last_event = None
+        self.ringer = Ringer(self)
+        self.ducker = AudioDucker() if IS_WIN else None
 
     # ------------------------------------------------------------------ boot
     def run(self):
@@ -1160,7 +1425,7 @@ class App:
             "pc_ip": local_ip_towards(self.cfg.get("phone_ip")),
             "event_urls": self.event_urls(), "event_labels": EVENT_LABELS,
             "event_error": self.event_error,
-            "connected": self.connected, "active_call": self.active_call,
+            "connected": self.connected, "active_call": self.active_call, "calls": self.calls_view(),
             "last_dial": self.last_dial, "missed": self.store.unseen_missed(),
             "update": self.update_info, "is_win": IS_WIN, "last_event": self.last_event,
             "hotkey_ok": keyboard is not None,
@@ -1559,17 +1824,40 @@ class App:
         return {"ok": ok, "error": err}
 
     def call_action(self, name):
-        if name not in DEFAULTS["keys"]:
-            return {"ok": False}
-        if name in ("hangup", "reject", "answer"):
-            self.close_popup("call")
-        if name == "hangup":
-            self.close_popup("toast")
+        phone = YealinkPhone(self.cfg)
+        if name in ("answer", "reject", "hangup", "hangup_answer"):
+            self.ringer.stop()
         try:
-            r = YealinkPhone(self.cfg).action(name)
-            return {"ok": r.status_code == 200, "error": "" if r.status_code == 200 else explain_error(r)}
+            if name == "swap" or name == "resume":
+                held = [c for c in self._answered() if c.get("held")]
+                tmpl = self.cfg["keys"].get("swap") or "ASW:{held_id}"
+                if name == "resume" or not held:
+                    r = phone.action("hold")
+                elif "{held_id}" in tmpl:
+                    hid = held[0].get("call_id") or ""
+                    r = phone.key(tmpl.replace("{held_id}", urllib.parse.quote(hid, safe="")))
+                else:
+                    r = phone.key(tmpl)
+            elif name == "hangup_answer":
+                r = phone.action("hangup")
+                time.sleep(1.5)
+                r = phone.action("answer")
+            elif name in DEFAULTS["keys"]:
+                if name in ("reject",):
+                    self.close_popup("call")
+                if name == "hangup":
+                    self.close_popup("toast")
+                r = phone.action(name)
+            else:
+                return {"ok": False}
+            ok = r.status_code == 200
+            return {"ok": ok, "error": "" if ok else explain_error(r)}
         except Exception as e:
             return {"ok": False, "error": explain_error(e)}
+
+    def test_ring(self):
+        self.ringer.start(max_seconds=4)
+        return True
 
     # ------------------------------------------------------------------ events
     def start_event_server(self):
@@ -1595,37 +1883,104 @@ class App:
         self.refresh_ui("settings")
         e, num = ev["event"], ev["number"]
         key = ev["call_id"] or num
-        name = self.store.name_for(num) or ev["display"] if num else ev["display"]
-        if ev["display"] and ev["display"] == num:
+        name = (self.store.name_for(num) or ev["display"]) if num else ev["display"]
+        if ev["display"] and digits_key(ev["display"]) == digits_key(num) and digits_key(num):
             name = self.store.name_for(num)
+        with self.call_lock:
+            self._handle_event(e, key, num, name, ev)
+        self.refresh_ui("call")
+
+    # -------- ניהול שיחות (כולל שיחה ממתינה)
+    def _answered(self):
+        return [c for c in self.calls.values() if c.get("answered")]
+
+    def _ringing(self):
+        return [c for c in self.calls.values() if c.get("dir") == "in" and not c.get("answered")]
+
+    def calls_view(self):
+        out = []
+        for c in sorted(self._answered(), key=lambda c: c.get("est", 0)):
+            out.append({"key": c["key"], "number": c["number"], "pretty": pretty(c["number"]),
+                        "name": c.get("name") or "", "since": c.get("est"), "held": bool(c.get("held")),
+                        "dir": c.get("dir")})
+        return out
+
+    def _recompute_active(self):
+        ans = self._answered()
+        live = [c for c in ans if not c.get("held")] or ans
+        if not live:
+            self.active_call = None
+            return
+        c = max(live, key=lambda c: c.get("est", 0))
+        self.active_call = {"number": c["number"], "pretty": pretty(c["number"]), "name": c.get("name") or "",
+                            "since": c.get("est"), "dir": c.get("dir"), "held": bool(c.get("held"))}
+
+    def _audio_after_change(self):
+        """עצירת צלצול / החזרת מוזיקה כשאין יותר צורך."""
+        if not self._ringing() or self._answered():
+            self.ringer.stop()
+        if self.ducker and not self.calls:
+            self.ducker.restore()
+
+    def _handle_event(self, e, key, num, name, ev):
+        now = time.time()
         if e == "incoming":
-            self.calls[key] = {"number": num, "name": name, "start": time.time(),
-                               "answered": False, "dir": "in"}
-            if self.cfg.get("incoming_popup", True):
-                self.popup("call", {"type": "incoming", "number": num, "pretty": pretty(num),
-                                    "name": name, "known": bool(self.store.find_by_number(num))}, 196)
+            waiting = bool(self._answered())
+            self.calls[key] = {"key": key, "call_id": ev["call_id"], "number": num, "name": name,
+                               "start": now, "answered": False, "dir": "in", "held": False}
+            known = bool(self.store.find_by_number(num))
+            if waiting:
+                self.ringer.beep()
+                if self.cfg.get("incoming_popup", True):
+                    self.popup("call", {"type": "waiting", "number": num, "pretty": pretty(num),
+                                        "name": name, "known": known}, 214)
+            else:
+                if self.ducker and self.cfg.get("duck_when") == "ring":
+                    self.ducker.duck(self.cfg.get("duck_mode"))
+                if self.cfg.get("ring_enable", True):
+                    self.ringer.start()
+                if self.cfg.get("incoming_popup", True):
+                    self.popup("call", {"type": "incoming", "number": num, "pretty": pretty(num),
+                                        "name": name, "known": known}, 196)
         elif e == "outgoing":
-            self.calls[key] = {"number": num, "name": name, "start": time.time(),
-                               "answered": False, "dir": "out"}
+            self.calls[key] = {"key": key, "call_id": ev["call_id"], "number": num, "name": name,
+                               "start": now, "answered": False, "dir": "out", "held": False}
             self.store.add_history("out", num, source="phone")
             self.refresh_ui("history")
         elif e == "established":
             info = self.calls.get(key) or self._find_call(num)
             if info is None:
-                info = {"number": num, "name": name, "dir": "out"}
+                info = {"key": key, "call_id": ev["call_id"], "number": num, "name": name,
+                        "dir": "out", "start": now}
                 self.calls[key] = info
+            # שיחה חדשה שנענתה כשיש שיחה פעילה - הטלפון מעביר את הקודמת להמתנה
+            for c in self._answered():
+                if c is not info:
+                    c["held"] = True
             info["answered"] = True
-            info["est"] = time.time()
-            self.active_call = {"number": num, "pretty": pretty(num), "name": info.get("name") or name,
-                                "since": info["est"], "dir": info.get("dir")}
+            info["held"] = False
+            info.setdefault("est", now)
+            if self.ducker and self.cfg.get("duck_when") == "answer":
+                self.ducker.duck(self.cfg.get("duck_mode"))
             self.close_popup("call")
-            self.refresh_ui("call")
+        elif e in ("hold", "unhold"):
+            info = self.calls.get(key) or self._find_call(num)
+            if info is None and len(self._answered()) == 1:
+                info = self._answered()[0]
+            if info:
+                info["held"] = (e == "hold")
+                if e == "unhold":
+                    for c in self._answered():
+                        if c is not info:
+                            c["held"] = True
         elif e == "terminated":
             info = self.calls.pop(key, None) or self._pop_call(num)
-            self.close_popup("call")
-            self.active_call = None
+            if info is None and len(self.calls) == 1:
+                info = self.calls.pop(next(iter(self.calls)))
+            if info and not self._ringing():
+                self.close_popup("call")
             if info:
-                dur = int(time.time() - info["est"]) if info.get("answered") and info.get("est") else None
+                dur = int(now - info["est"]) if info.get("answered") and info.get("est") else None
                 if info.get("dir") == "in":
                     if info.get("answered"):
                         self.store.add_history("in", info["number"], dur, "phone")
@@ -1638,8 +1993,11 @@ class App:
                                                        "style": "primary"}], timeout=30)
                 else:
                     self.store.update_last_out(info["number"], dur)
-            self.refresh_ui("call")
+            if not self.calls:
+                self.close_popup("call")
             self.refresh_ui("history")
+        self._recompute_active()
+        self._audio_after_change()
 
     def _find_call(self, num):
         k = digits_key(num)
@@ -1670,13 +2028,18 @@ class App:
     # ------------------------------------------------------------------ settings
     def save_settings(self, data):
         old_port = self.cfg.get("event_port")
-        for k in ("phone_ip", "username", "password", "hotkey", "prefix", "theme"):
+        for k in ("phone_ip", "username", "password", "hotkey", "prefix", "theme", "duck_mode", "duck_when"):
             if k in data:
                 v = data[k]
                 self.cfg[k] = v if k == "password" else str(v).strip()
-        for k in ("https", "clipboard_watch", "confirm", "incoming_popup", "auto_update"):
+        for k in ("https", "clipboard_watch", "confirm", "incoming_popup", "auto_update", "ring_enable"):
             if k in data:
                 self.cfg[k] = bool(data[k])
+        if "ring_volume" in data:
+            try:
+                self.cfg["ring_volume"] = max(0, min(100, int(data["ring_volume"])))
+            except Exception:
+                pass
         if "event_port" in data:
             try:
                 self.cfg["event_port"] = int(data["event_port"])
@@ -1831,6 +2194,29 @@ class App:
             t = self.popups.get("toast")
             ttxt = t.evaluate_js("document.body.innerText") if t else ""
             step("missed call recorded + toast", bool(missed) and "לא נענתה" in (ttxt or ""), ttxt)
+            # שיחה ממתינה: A נכנסת ונענית, B נכנסת (ממתינה) ונענית, B מסתיימת, A מסתיימת
+            base = f"http://127.0.0.1:{port}/yl"
+            g = lambda path: requests.get(base + path, timeout=5)
+            g("/incoming/A1/sip:0521111111@x/A"); time.sleep(1.2)
+            ring_on = self.ringer.playing
+            g("/established/A1/sip:0521111111@x/A"); time.sleep(0.8)
+            ring_off = not self.ringer.playing
+            g("/incoming/B2/sip:0532222222@x/B"); time.sleep(3)
+            wp = self.popup_payloads.get("call", {})
+            wtxt = self.popups["call"].evaluate_js("document.body.innerText") if self.popups.get("call") else ""
+            step("ring starts and stops", ring_on and ring_off, (ring_on, ring_off))
+            step("waiting popup", wp.get("type") == "waiting" and "ממתינה" in (wtxt or ""), wtxt)
+            g("/established/B2/sip:0532222222@x/B"); time.sleep(0.8)
+            cv = self.calls_view()
+            step("two calls, first held", len(cv) == 2 and cv[0]["held"] and not cv[1]["held"], cv)
+            self.js("go('dial')"); time.sleep(1.2)
+            bars = self.main_win.evaluate_js("document.querySelectorAll('#callbar.show, #heldbar.show').length")
+            step("callbar shows active + held", int(bars or 0) == 2, bars)
+            g("/terminated/B2/sip:0532222222@x/B"); time.sleep(0.8)
+            cv2 = self.calls_view()
+            step("held call remains after other ends", len(cv2) == 1 and cv2[0]["number"] == "0521111111", cv2)
+            g("/terminated/A1/sip:0521111111@x/A"); time.sleep(0.8)
+            step("all calls cleared", not self.calls and self.active_call is None, self.calls)
             self.js("go('history')")
             time.sleep(1.5)
             hn = self.main_win.evaluate_js("document.querySelectorAll('#historyList .row').length")

@@ -50,6 +50,19 @@
   #callbar .cb.end:hover { background: #dc2626; }
   #callbar .cb svg { width: 17px; height: 17px; }
 
+  #heldbar {
+    display: none; margin: 0 14px 6px; padding: 9px 12px; border-radius: 14px; align-items: center; gap: 10px; flex: none;
+    background: var(--card); box-shadow: var(--shadow-sm); border: 1.5px dashed #f59e0b;
+  }
+  #heldbar.show { display: flex; animation: drop .25s ease; }
+  #heldbar .who { flex: 1; min-width: 0; font-size: 13px; }
+  #heldbar .who b { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #heldbar .who span { color: #b45309; font-size: 12px; font-weight: 600; }
+  #callbar.held { background: linear-gradient(135deg, #d97706, #b45309); box-shadow: 0 8px 24px rgba(217,119,6,.28); }
+  input[type=range] { padding: 0; border: 0; box-shadow: none !important; accent-color: var(--accent); background: transparent; height: 22px; }
+  .rowline { display: flex; align-items: center; gap: 10px; }
+  .rowline .lbl { font-size: 13px; color: var(--muted); font-weight: 600; white-space: nowrap; min-width: 52px; }
+
   /* ---------- תוכן ---------- */
   main { flex: 1; overflow: hidden; position: relative; }
   .page { position: absolute; inset: 0; overflow-y: auto; padding: 4px 16px 20px; display: none; }
@@ -222,8 +235,14 @@
   <div class="who"><b id="cbName"></b><span id="cbInfo"></span></div>
   <button class="cb" title="מקלדת שלוחות" onclick="go('dtmf')" data-icon="keypad"></button>
   <button class="cb" title="השתק" onclick="act('mute')" data-icon="micoff"></button>
-  <button class="cb" title="המתנה" onclick="act('hold')" data-icon="pause"></button>
+  <button class="cb" title="המתנה" id="cbHold" onclick="act(S && S.active_call && S.active_call.held ? 'resume' : 'hold')" data-icon="pause"></button>
   <button class="cb end" title="נתק" onclick="act('hangup')" data-icon="phoneoff"></button>
+</div>
+
+<div id="heldbar">
+  <div class="avatar sm" id="hbAvatar"></div>
+  <div class="who"><b id="hbName"></b><span>⏸ בהמתנה · <span id="hbTime" class="num"></span></span></div>
+  <button class="btn sm" id="hbSwap" onclick="act('swap')"><span data-icon="refresh" class="ic-inline"></span> החלף</button>
 </div>
 
 <main>
@@ -306,6 +325,26 @@
     </div>
 
     <div class="card">
+      <h3><span data-icon="bell"></span>צלצול ומוזיקה</h3>
+      <p class="sub">בשיחה נכנסת המחשב יכול לצלצל ולהשתיק מוזיקה, סרטונים וכל צליל אחר שמתנגן, ולהחזיר אותם כשהשיחה נגמרת. בשיחה ממתינה יישמע רק צפצוף קצר.</p>
+      <label class="switch">צלצול במחשב בשיחה נכנסת<span class="tg"><input type="checkbox" id="s_ring_enable"><span></span></span></label>
+      <div class="rowline" style="margin:6px 0 10px"><span class="lbl">עוצמה</span><input type="range" min="5" max="100" step="5" id="s_ring_volume"><span id="volLbl" class="lbl" style="min-width:36px">70%</span></div>
+      <div class="btns" style="margin-bottom:6px">
+        <button class="btn sm" onclick="testRing()"><span data-icon="bell" class="ic-inline"></span> השמע</button>
+        <button class="btn sm" onclick="pickRing()">בחר צליל (WAV)</button>
+        <button class="btn sm ghost" id="ringReset" onclick="resetRing()">צלצול מובנה</button>
+        <span class="sub" id="ringName" style="align-self:center;font-size:12px;color:var(--muted)"></span>
+      </div>
+      <div class="grid2" style="margin-top:8px">
+        <div class="field"><label>מוזיקה וצלילים אחרים</label>
+          <select id="s_duck_mode"><option value="mute">השתק</option><option value="lower">הנמך ל-20%</option><option value="off">אל תשנה</option></select></div>
+        <div class="field"><label>מתי</label>
+          <select id="s_duck_when"><option value="ring">כשמצלצל</option><option value="answer">רק כשעונים</option></select></div>
+      </div>
+      <div class="btns"><button class="btn primary" onclick="saveSettings()">שמור</button></div>
+    </div>
+
+    <div class="card">
       <h3><span data-icon="sliders"></span>כללי</h3>
       <div class="grid2">
         <div class="field"><label>מקש קיצור</label><input id="s_hotkey" class="ltr"></div>
@@ -346,6 +385,7 @@
           <div class="field"><label>המתנה</label><input id="k_hold" class="ltr"></div>
           <div class="field"><label>כוכבית (*)</label><input id="k_star" class="ltr"></div>
           <div class="field"><label>סולמית (#)</label><input id="k_pound" class="ltr"></div>
+          <div class="field"><label>החלפה בין שיחות</label><input id="k_swap" class="ltr"></div>
           <div class="field"><label>פורט אירועים</label><input id="s_event_port" class="ltr"></div>
         </div>
         <button class="btn" onclick="saveSettings()">שמור</button>
@@ -423,13 +463,22 @@ async function loadState() {
 function setBadge(n) { const b = $('missBadge'); b.textContent = n; b.classList.toggle('show', n > 0); }
 
 function renderCall() {
-  const c = S && S.active_call, bar = $('callbar');
+  const calls = (S && S.calls) || [], bar = $('callbar'), hb = $('heldbar');
   clearInterval(callTimer);
-  if (!c) { bar.classList.remove('show'); return; }
+  const c = S && S.active_call;
+  if (!c) { bar.classList.remove('show'); hb.classList.remove('show'); return; }
   bar.classList.add('show');
+  bar.classList.toggle('held', !!c.held);
   $('cbName').textContent = c.name || c.pretty;
   $('cbAvatar').innerHTML = avatarHTML(c.name || '', c.number, true);
-  const tick = () => $('cbInfo').textContent = (c.name ? c.pretty + ' · ' : '') + fmtDur(Date.now() / 1000 - c.since);
+  $('cbHold').title = c.held ? 'החזר מהמתנה' : 'המתנה';
+  const other = calls.find(x => x.number !== c.number && x.held);
+  hb.classList.toggle('show', !!other);
+  if (other) { $('hbName').textContent = other.name || other.pretty; $('hbAvatar').innerHTML = avatarHTML(other.name, other.number, true); }
+  const tick = () => {
+    $('cbInfo').textContent = (c.held ? 'בהמתנה · ' : '') + (c.name ? c.pretty + ' · ' : '') + fmtDur(Date.now() / 1000 - c.since);
+    if (other) $('hbTime').textContent = fmtDur(Date.now() / 1000 - other.since);
+  };
   tick(); callTimer = setInterval(tick, 1000);
 }
 async function act(name) {
@@ -622,8 +671,8 @@ async function clearHistory() { if (confirm('לנקות את כל היסטורי
 
 /* ---------- הגדרות ---------- */
 const TXT = ['phone_ip', 'username', 'password', 'hotkey', 'prefix', 'event_port'];
-const CHK = ['https', 'clipboard_watch', 'confirm', 'incoming_popup', 'auto_update'];
-const KEYN = ['hangup', 'answer', 'reject', 'mute', 'hold', 'star', 'pound'];
+const CHK = ['https', 'clipboard_watch', 'confirm', 'incoming_popup', 'auto_update', 'ring_enable'];
+const KEYN = ['hangup', 'answer', 'reject', 'mute', 'hold', 'star', 'pound', 'swap'];
 async function fillSettings(keepInputs) {
   if (!S) await loadState();
   const c = S.cfg;
@@ -631,9 +680,13 @@ async function fillSettings(keepInputs) {
     TXT.forEach(k => $('s_' + k).value = c[k] ?? '');
     KEYN.forEach(k => $('k_' + k).value = c.keys[k] || '');
     $('s_theme').value = c.theme || 'auto';
+    $('s_ring_volume').value = c.ring_volume ?? 70; $('volLbl').textContent = $('s_ring_volume').value + '%';
+    $('s_duck_mode').value = c.duck_mode || 'mute'; $('s_duck_when').value = c.duck_when || 'ring';
   }
   CHK.forEach(k => $('s_' + k).checked = !!c[k]);
   $('s_autostart').checked = !!S.autostart;
+  $('ringName').textContent = c.ring_file ? 'צליל מותאם' : 'צלצול מובנה';
+  $('ringReset').style.display = c.ring_file ? '' : 'none';
   $('urlList').innerHTML = Object.entries(S.event_urls).map(([e, u]) =>
     `<div class="urlrow"><span class="lbl">${S.event_labels[e]}</span><code title="${esc(u)}">${esc(u)}</code>
      <button class="btn icon ghost" data-copy="${esc(u)}" title="העתק" data-icon="copy"></button></div>`).join('');
@@ -654,6 +707,7 @@ function collect() {
   TXT.forEach(k => d[k] = $('s_' + k).value);
   CHK.forEach(k => d[k] = $('s_' + k).checked);
   d.autostart = $('s_autostart').checked; d.theme = $('s_theme').value;
+  d.ring_volume = +$('s_ring_volume').value; d.duck_mode = $('s_duck_mode').value; d.duck_when = $('s_duck_when').value;
   d.keys = {}; KEYN.forEach(k => d.keys[k] = $('k_' + k).value);
   return d;
 }
@@ -682,6 +736,14 @@ async function testPopup() {
   if (r.ok) note('evNote', 'ok', '✓ התוכנה תקינה. אם החלון קפץ אבל בשיחה אמיתית לא, הבעיה בהגדרת הטלפון או בחומת האש.');
   else note('evNote', 'err', '✕ ' + esc(r.error));
 }
+$('s_ring_volume').oninput = () => $('volLbl').textContent = $('s_ring_volume').value + '%';
+async function testRing() { await api.save_settings(collect()); await api.test_ring(); }
+async function pickRing() {
+  const r = await api.pick_ring_file();
+  if (r.ok) { snack('נבחר: ' + r.name); S = await api.get_state(); fillSettings(true); }
+  else if (!r.cancel) snack(r.error);
+}
+async function resetRing() { await api.reset_ring_file(); S = await api.get_state(); fillSettings(true); snack('הוחזר הצלצול המובנה'); }
 async function regTel() {
   const r = await api.register_tel();
   if (r.ok) note('genNote', 'ok', 'בחלון של Windows שנפתח: חפש <b>TEL</b> ובחר <b>חייגן Yealink</b>.');
