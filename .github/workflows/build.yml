@@ -7,24 +7,32 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: C:\build
     steps:
-      - uses: actions/checkout@v4
+      # Repo name ends with "." which Windows can't use as a folder name,
+      # so clone manually into C:\build instead of actions/checkout.
+      - name: Clone
+        working-directory: C:\
+        run: git clone --depth 1 --branch "${{ github.ref_name }}" "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" C:\build
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - run: python -m pip install -r requirements.txt pyinstaller
-      - run: python -m PyInstaller --noconfirm --onefile --noconsole --name YealinkDialer yealink_dialer.py
-      - name: Smoke test (import)
+      - name: Smoke test
         run: python -c "import yealink_dialer as y; assert y.extract_numbers('050-1234567')==['0501234567']; print('ok')"
+      - run: python -m PyInstaller --noconfirm --onefile --noconsole --name YealinkDialer yealink_dialer.py
       - uses: actions/upload-artifact@v4
         with:
           name: YealinkDialer
-          path: dist/YealinkDialer.exe
+          path: C:\build\dist\YealinkDialer.exe
       - name: Publish release
         if: github.ref == 'refs/heads/main'
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: latest
-          name: YealinkDialer (latest build)
-          files: dist/YealinkDialer.exe
-          make_latest: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete latest --repo "${{ github.repository }}" --yes --cleanup-tag 2>$null
+          $global:LASTEXITCODE = 0
+          gh release create latest dist\YealinkDialer.exe --repo "${{ github.repository }}" --title "YealinkDialer" --notes "Windows build. Download YealinkDialer.exe and run it." --target "${{ github.sha }}"
