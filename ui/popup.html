@@ -133,6 +133,7 @@ async function doAct(a) {
   if (a === 'close') return close();
   if (a.startsWith('dial:')) { await api.dial(a.slice(5)); return; }
   if (a === 'update') { api.do_update(); return; }
+  if (a === 'keypad') { api.show_main('dtmf'); return; }
   if (a === 'save') { api.show_main('new:' + P.number); return close(); }
   const r = await api.call_action(a);
   if (r && !r.ok && r.error) { const m = document.querySelector('.msg'); if (m) m.textContent = r.error; }

@@ -39,6 +39,7 @@ function hydrateIcons(root) {
 function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
 function prettyNum(n) {
   n = String(n || '');
+  if (n.includes(',')) { const i = n.indexOf(','); return prettyNum(n.slice(0, i)) + ' ,' + n.slice(i + 1); }
   if (!/^\d+$/.test(n)) return n;
   if (n.length === 10 && /^0[57]/.test(n)) return n.slice(0, 3) + '-' + n.slice(3, 6) + '-' + n.slice(6);
   if (n.length === 9 && n[0] === '0') return n.slice(0, 2) + '-' + n.slice(2, 5) + '-' + n.slice(5);

@@ -43,7 +43,7 @@ except Exception as _e:  # pragma: no cover
     webview = None
     _WEBVIEW_ERR = repr(_e)
 
-APP_VERSION = "2.0.2"
+APP_VERSION = "2.1.0"
 APP_NAME = "YealinkDialer"
 APP_TITLE = "חייגן Yealink"
 REPO = "96380086a-create/YealinkDialer."
@@ -85,7 +85,7 @@ DEFAULTS = {
     "seen_allow_hint": False,
     # שמות המקשים שנשלחים לטלפון (ניתן לשנות אם הקושחה שונה)
     "keys": {"hangup": "CALLEND", "answer": "OK", "reject": "X",
-             "mute": "MUTE", "hold": "F_HOLD"},
+             "mute": "MUTE", "hold": "F_HOLD", "star": "STAR", "pound": "POUND"},
 }
 
 EVENTS = ["incoming", "outgoing", "established", "terminated"]
@@ -168,6 +168,23 @@ def normalize(raw, lenient=False):
     return digits
 
 
+EXT_RE = re.compile(r"^(.*?)\s*([,;]|\s+(?:שלוחה|ext\.?|x)\s*)(.*)$", re.I)
+
+
+def split_ext(raw):
+    """'03-5653030,2,1' -> ('03-5653030', ',2,1'). פסיק = המתנה של 2 שניות."""
+    s = (raw or "").strip()
+    m = EXT_RE.match(s)
+    if not m or not re.search(r"\d", m.group(1)):
+        return s, ""
+    tail = re.sub(r"[^\d*#,]", "", m.group(2).replace(";", ",") + m.group(3))
+    if not tail.startswith(","):
+        tail = "," + tail
+    if not re.search(r"[\d*#]", tail):
+        return m.group(1).strip(), ""
+    return m.group(1).strip(), tail
+
+
 def is_valid(num):
     return any(p.fullmatch(num) for p in VALID_PATTERNS)
 
@@ -206,6 +223,9 @@ def extract_numbers(text, lenient=False):
 
 def pretty(num):
     num = num or ""
+    if "," in num:
+        b, e = num.split(",", 1)
+        return pretty(b) + " ," + e
     if num.startswith("*") or not num.isdigit():
         return num
     if len(num) == 10 and num[:2] in ("05", "07"):
@@ -235,7 +255,7 @@ def number_from_sip(remote):
 
 
 def digits_key(num):
-    d = re.sub(r"\D", "", num or "")
+    d = re.sub(r"\D", "", (num or "").split(",")[0])
     if d.startswith("972"):
         d = "0" + d[3:]
     return d
@@ -259,7 +279,10 @@ class Store:
         with self.lock:
             phones = []
             for p in c.get("phones") or []:
-                n = normalize(str(p), lenient=True)
+                base, ext = split_ext(str(p))
+                n = normalize(base, lenient=True)
+                if n:
+                    n += ext
                 if n and n not in phones:
                     phones.append(n)
             item = {"id": c.get("id") or uuid.uuid4().hex[:10],
@@ -486,6 +509,18 @@ class YealinkPhone:
 
     def action(self, name):
         return self.key(self.cfg["keys"].get(name) or DEFAULTS["keys"][name])
+
+    def dtmf(self, ch):
+        k = self.cfg["keys"]
+        if ch == "*":
+            name = k.get("star") or "STAR"
+        elif ch == "#":
+            name = k.get("pound") or "POUND"
+        elif ch.isdigit():
+            name = ch
+        else:
+            return None
+        return self.key(name)
 
     def set_config(self, params):
         """phonecfg=set[&a=b&c=d] - עד 10 פרמטרים."""
@@ -840,11 +875,52 @@ class Api:
 
     # ---- חיוג ושיחה
     def dial(self, number):
-        nums = extract_numbers(number, lenient=True)
+        base, ext = split_ext(number)
+        nums = extract_numbers(base, lenient=True)
         if not nums:
             return {"ok": False, "error": "לא זוהה מספר תקין"}
-        self._app.dial(nums[0])
+        self._app.dial(nums[0] + ext)
         return {"ok": True}
+
+    def send_dtmf(self, digits):
+        return self._app.send_dtmf(digits)
+
+    def _send_ext(self, ext, t_start):
+        reporting = bool(self.last_event and self.last_event.get("from_phone"))
+        # מחכים שהשיחה תתחבר: לפי דיווח מהטלפון אם יש, אחרת 8 שניות
+        limit = 60 if reporting else 8
+        while time.time() - t_start < limit:
+            ac = self.active_call
+            if reporting and ac and ac.get("since", 0) >= t_start - 2:
+                break
+            time.sleep(0.3)
+        time.sleep(1.0)
+        sent = ""
+        for ch in ext:
+            if ch == ",":
+                time.sleep(2)
+                continue
+            try:
+                YealinkPhone(self.cfg).dtmf(ch)
+                sent += ch
+            except Exception:
+                pass
+            time.sleep(0.35)
+        if sent:
+            self.toast("שלוחה נשלחה", f"הוקש: {sent}", "success", timeout=4)
+
+    def send_dtmf(self, digits):
+        ok = True
+        err = ""
+        for ch in str(digits):
+            try:
+                r = YealinkPhone(self.cfg).dtmf(ch)
+                if r is not None and r.status_code != 200:
+                    ok, err = False, explain_error(r)
+            except Exception as e:
+                ok, err = False, explain_error(e)
+            time.sleep(0.12)
+        return {"ok": ok, "error": err}
 
     def call_action(self, name):
         return self._app.call_action(name)
@@ -1395,6 +1471,8 @@ class App:
         number = (number or "").strip()
         if not number:
             return
+        number, ext = split_ext(number)
+        number = number.replace("-", "").replace(" ", "")
         self.close_popup("toast")
         if not self.cfg.get("phone_ip"):
             self.show_main("settings")
@@ -1403,6 +1481,7 @@ class App:
         self.toast("מחייג...", f"{name + ' · ' if name else ''}{pretty(number)}", "progress", timeout=10)
 
         def work():
+            t_start = time.time()
             try:
                 r = YealinkPhone(self.cfg).dial(number)
                 ok = r.status_code == 200
@@ -1420,15 +1499,56 @@ class App:
                     secs = 20
                     self.cfg["seen_allow_hint"] = True
                     save_config(self.cfg)
+                if ext:
+                    msg += f"\nשלוחה {ext.strip(',')} תוקש אוטומטית כשהשיחה תתחבר"
                 self.toast("החיוג נשלח לטלפון", msg, "success",
-                           actions=[{"label": "השתק", "action": "mute", "style": "ghost"},
-                                    {"label": "המתנה", "action": "hold", "style": "ghost"},
+                           actions=[{"label": "שלוחות", "action": "keypad", "style": "ghost"},
+                                    {"label": "השתק", "action": "mute", "style": "ghost"},
                                     {"label": "נתק", "action": "hangup", "style": "danger"}],
                            timeout=secs)
                 self.refresh_ui("history")
+                if ext:
+                    self._send_ext(ext, t_start)
             else:
                 self.toast("החיוג נכשל", f"{pretty(number)}\n{err}", "error", timeout=15)
         threading.Thread(target=work, daemon=True).start()
+
+    def _send_ext(self, ext, t_start):
+        reporting = bool(self.last_event and self.last_event.get("from_phone"))
+        # מחכים שהשיחה תתחבר: לפי דיווח מהטלפון אם יש, אחרת 8 שניות
+        limit = 60 if reporting else 8
+        while time.time() - t_start < limit:
+            ac = self.active_call
+            if reporting and ac and ac.get("since", 0) >= t_start - 2:
+                break
+            time.sleep(0.3)
+        time.sleep(1.0)
+        sent = ""
+        for ch in ext:
+            if ch == ",":
+                time.sleep(2)
+                continue
+            try:
+                YealinkPhone(self.cfg).dtmf(ch)
+                sent += ch
+            except Exception:
+                pass
+            time.sleep(0.35)
+        if sent:
+            self.toast("שלוחה נשלחה", f"הוקש: {sent}", "success", timeout=4)
+
+    def send_dtmf(self, digits):
+        ok = True
+        err = ""
+        for ch in str(digits):
+            try:
+                r = YealinkPhone(self.cfg).dtmf(ch)
+                if r is not None and r.status_code != 200:
+                    ok, err = False, explain_error(r)
+            except Exception as e:
+                ok, err = False, explain_error(e)
+            time.sleep(0.12)
+        return {"ok": ok, "error": err}
 
     def call_action(self, name):
         if name not in DEFAULTS["keys"]:
@@ -1710,6 +1830,8 @@ class App:
             step("settings form", int(sn or 0) >= 8, sn)
             ex = extract_numbers("התקשר 050-1234567")
             step("number detection", ex == ["0501234567"], ex)
+            se = [split_ext("03-5653030,2,1"), split_ext("035653030 שלוחה 12"), split_ext("0501234567")]
+            step("extension parsing", se == [("03-5653030", ",2,1"), ("035653030", ",12"), ("0501234567", "")], se)
             res["ok"] = all(s["ok"] for s in res["steps"])
         except Exception as e:
             import traceback

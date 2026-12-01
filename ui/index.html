@@ -100,6 +100,16 @@
   .callbtn:hover { transform: translateY(-1px); box-shadow: 0 14px 30px rgba(22,163,74,.45); }
   .callbtn:active { transform: scale(.95); }
   .callbtn svg { width: 30px; height: 30px; }
+  .modebar { display: flex; gap: 6px; margin-top: 6px; min-height: 30px; }
+  .modebar .chip-btn { display: none; }
+  .modebar.show .chip-btn { display: inline-flex; align-items: center; gap: 5px; }
+  .dtmf #dialInput { color: var(--accent); letter-spacing: 4px; }
+  .dtmf .key { background: var(--accent-soft); color: var(--accent-ink); }
+  .dtmf .key:hover { background: var(--accent); color: #fff; }
+  .dtmf .callbtn { background: linear-gradient(135deg, #ef4444, #dc2626); box-shadow: 0 10px 26px rgba(220,38,38,.35); }
+  .dtmf .callbtn svg { transform: rotate(135deg); }
+  .key:focus, .key:focus-visible { outline: none; }
+  .key.flash { background: var(--accent) !important; color: #fff !important; }
   .hint { color: var(--faint); font-size: 12px; margin-top: 16px; text-align: center; }
   kbd { font-family: inherit; font-size: 11px; background: var(--chip); border-radius: 6px; padding: 2px 6px; color: var(--muted); border: 1px solid var(--line); }
 
@@ -210,6 +220,7 @@
 <div id="callbar">
   <div class="avatar sm" id="cbAvatar"></div>
   <div class="who"><b id="cbName"></b><span id="cbInfo"></span></div>
+  <button class="cb" title="מקלדת שלוחות" onclick="go('dtmf')" data-icon="keypad"></button>
   <button class="cb" title="השתק" onclick="act('mute')" data-icon="micoff"></button>
   <button class="cb" title="המתנה" onclick="act('hold')" data-icon="pause"></button>
   <button class="cb end" title="נתק" onclick="act('hangup')" data-icon="phoneoff"></button>
@@ -223,10 +234,13 @@
       <button class="backspace" id="bs" title="מחק" data-icon="backspace"></button>
     </div>
     <div id="dialName"></div>
+    <div class="modebar" id="modebar">
+      <button class="chip-btn" id="dtmfToggle" onclick="setDtmf(!dtmf)"><span data-icon="keypad" class="ic-inline"></span> <span id="dtmfLbl">מקלדת שלוחות</span></button>
+    </div>
     <div id="suggest"></div>
     <div class="keypad" id="keypad"></div>
     <button class="callbtn" id="callBtn" title="חייג" data-icon="phone"></button>
-    <div class="hint">טיפ: סמן מספר בכל מקום ולחץ <kbd id="hk">Ctrl+Shift+D</kbd></div>
+    <div class="hint" id="hint1">טיפ: סמן מספר בכל מקום ולחץ <kbd id="hk">Ctrl+Shift+D</kbd><br>חיוג עם שלוחה: <span class="num">03-5653030,2,1</span> (כל פסיק = המתנה של 2 שניות)</div>
   </section>
 
   <!-- ===== אנשי קשר ===== -->
@@ -330,6 +344,8 @@
           <div class="field"><label>דחייה</label><input id="k_reject" class="ltr"></div>
           <div class="field"><label>השתקה</label><input id="k_mute" class="ltr"></div>
           <div class="field"><label>המתנה</label><input id="k_hold" class="ltr"></div>
+          <div class="field"><label>כוכבית (*)</label><input id="k_star" class="ltr"></div>
+          <div class="field"><label>סולמית (#)</label><input id="k_pound" class="ltr"></div>
           <div class="field"><label>פורט אירועים</label><input id="s_event_port" class="ltr"></div>
         </div>
         <button class="btn" onclick="saveSettings()">שמור</button>
@@ -367,11 +383,13 @@
 
 <script src="common.js"></script>
 <script>
+let dtmf = false;
 let S = null, contacts = [], history = [], cFilter = 'all', hFilter = 'all', editing = null, callTimer = null;
 const $ = id => document.getElementById(id);
 
 /* ---------- ניווט ---------- */
 function go(tab) {
+  if (tab === 'dtmf') { go('dial'); setDtmf(true); return; }
   if (tab.startsWith('new:')) { go('contacts'); editContact(null, tab.slice(4)); return; }
   document.querySelectorAll('.page').forEach(p => p.classList.toggle('active', p.id === 'tab-' + tab));
   document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.dataset.tab === tab));
@@ -400,6 +418,7 @@ async function loadState() {
   $('ver').textContent = S.version;
   setBadge(S.missed);
   renderCall();
+  updateModebar();
 }
 function setBadge(n) { const b = $('missBadge'); b.textContent = n; b.classList.toggle('show', n > 0); }
 
@@ -431,14 +450,52 @@ const KEYS = [['1',''],['2',''],['3',''],['4',''],['5',''],['6',''],['7',''],['8
 $('keypad').innerHTML = KEYS.map(([k, s]) => `<button class="key" data-k="${k}">${k}<small>${s || '&nbsp;'}</small></button>`).join('');
 document.querySelectorAll('.key').forEach(b => {
   let t;
-  b.onpointerdown = () => { t = setTimeout(() => { if (b.dataset.k === '0') { typeKey('+'); t = 'done'; } }, 600); };
-  b.onpointerup = () => { if (t !== 'done') { clearTimeout(t); typeKey(b.dataset.k); } t = null; };
+  b.onpointerdown = () => { t = setTimeout(() => { if (b.dataset.k === '0' && !dtmf) { typeKey('+'); t = 'done'; } }, 600); };
+  b.onpointerup = () => { if (t !== 'done') { clearTimeout(t); typeKey(b.dataset.k); } t = null; if (dtmf) $('dialInput').focus(); };
 });
-function typeKey(k) { const i = $('dialInput'); i.value += k; onDialInput(); i.focus(); }
+function typeKey(k) {
+  const i = $('dialInput');
+  if (dtmf) { sendTone(k); return; }
+  i.value += k; onDialInput(); i.focus();
+}
+function inCallish() { return S && (S.active_call || (S.last_dial && Date.now() / 1000 - S.last_dial.ts < 3600)); }
+function updateModebar() { $('modebar').classList.toggle('show', !!(inCallish() || dtmf)); }
+function setDtmf(on) {
+  dtmf = on;
+  $('tab-dial').classList.toggle('dtmf', on);
+  $('dtmfToggle').classList.toggle('on', on);
+  $('dtmfLbl').textContent = on ? 'חזרה לחיוג' : 'מקלדת שלוחות';
+  $('dialInput').value = ''; $('dialInput').placeholder = on ? 'הקש שלוחה' : 'הקלד מספר או שם';
+  $('dialName').textContent = on ? 'כל מקש נשלח מיד לשיחה' : '';
+  $('suggest').innerHTML = ''; $('bs').classList.remove('show');
+  $('callBtn').title = on ? 'נתק' : 'חייג';
+  updateModebar(); $('dialInput').focus();
+}
+async function sendTone(k) {
+  const i = $('dialInput'); i.value += k;
+  const b = document.querySelector(`.key[data-k="${CSS.escape(k)}"]`);
+  if (b) { b.classList.add('flash'); setTimeout(() => b.classList.remove('flash'), 160); }
+  const r = await api.send_dtmf(k);
+  if (!r.ok) snack(r.error || 'השליחה נכשלה');
+}
 $('bs').onclick = () => { const i = $('dialInput'); i.value = i.value.slice(0, -1); onDialInput(); i.focus(); };
-$('dialInput').addEventListener('input', onDialInput);
-$('dialInput').addEventListener('keydown', e => { if (e.key === 'Enter') dialNow(); });
-$('callBtn').onclick = dialNow;
+$('dialInput').addEventListener('input', () => { if (!dtmf) onDialInput(); });
+$('dialInput').addEventListener('keydown', e => {
+  if (dtmf) {
+    if (/^[0-9*#]$/.test(e.key)) { e.preventDefault(); sendTone(e.key); }
+    else if (e.key === 'Escape') setDtmf(false);
+    else if (e.key.length === 1) e.preventDefault();
+    return;
+  }
+  if (e.key === 'Enter') dialNow();
+});
+document.addEventListener('keydown', e => {
+  if (!dtmf || !isActive('dial') || e.target === $('dialInput')) return;
+  if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
+  if (/^[0-9*#]$/.test(e.key)) { e.preventDefault(); sendTone(e.key); }
+  else if (e.key === 'Escape') setDtmf(false);
+});
+$('callBtn').onclick = () => { if (dtmf) { act('hangup'); setDtmf(false); } else dialNow(); };
 
 function onDialInput() {
   const v = $('dialInput').value.trim();
@@ -459,6 +516,7 @@ async function dialNow() {
   let v = $('dialInput').value.trim();
   if (!v) { snack('הקלד מספר'); return; }
   if (!/\d/.test(v)) { const c = contacts.find(c => c.name.includes(v)); if (c) v = c.phones[0]; }
+  if (dtmf) return;
   const r = await api.dial(v);
   if (!r.ok) snack(r.error); else { $('dialInput').value = ''; onDialInput(); }
 }
@@ -565,7 +623,7 @@ async function clearHistory() { if (confirm('לנקות את כל היסטורי
 /* ---------- הגדרות ---------- */
 const TXT = ['phone_ip', 'username', 'password', 'hotkey', 'prefix', 'event_port'];
 const CHK = ['https', 'clipboard_watch', 'confirm', 'incoming_popup', 'auto_update'];
-const KEYN = ['hangup', 'answer', 'reject', 'mute', 'hold'];
+const KEYN = ['hangup', 'answer', 'reject', 'mute', 'hold', 'star', 'pound'];
 async function fillSettings(keepInputs) {
   if (!S) await loadState();
   const c = S.cfg;
