@@ -43,7 +43,7 @@ except Exception as _e:  # pragma: no cover
     webview = None
     _WEBVIEW_ERR = repr(_e)
 
-APP_VERSION = "2.3.1"
+APP_VERSION = "2.4.0"
 APP_NAME = "YealinkDialer"
 APP_TITLE = "חייגן Yealink"
 REPO = "96380086a-create/YealinkDialer."
@@ -95,25 +95,29 @@ DEFAULTS = {
              "swap": "ASW:{held_id}"},
 }
 
-EVENTS = ["incoming", "outgoing", "established", "terminated", "hold", "unhold", "idle"]
-EVENT_PARAMS = {
-    "incoming": "action_url.incoming_call",
-    "outgoing": "action_url.outgoing_call",
-    "established": "action_url.call_established",
-    "terminated": "action_url.call_terminated",
-    "hold": "action_url.hold",
-    "unhold": "action_url.unhold",
-    "idle": "action_url.busy_to_idle",
-}
-EVENT_LABELS = {
-    "incoming": "Incoming Call",
-    "outgoing": "Outgoing Call",
-    "established": "Established",
-    "terminated": "Terminated",
-    "hold": "Hold",
-    "unhold": "UnHold",
-    "idle": "Busy To Idle",
-}
+EVENT_DEFS = [
+    # (שם פנימי, פרמטר בטלפון, שם בממשק הטלפון)
+    ("incoming", "action_url.incoming_call", "Incoming Call"),
+    ("outgoing", "action_url.outgoing_call", "Outgoing Call"),
+    ("established", "action_url.call_established", "Established"),
+    ("terminated", "action_url.call_terminated", "Terminated"),
+    ("hold", "action_url.hold", "Hold"),
+    ("unhold", "action_url.unhold", "UnHold"),
+    ("idle", "action_url.busy_to_idle", "Busy To Idle"),
+    ("busy", "action_url.idle_to_busy", "Idle To Busy"),
+    ("onhook", "action_url.on_hook", "On Hook"),
+    ("reject", "action_url.reject_incoming_call", "Reject Incoming Call"),
+    ("forward", "action_url.forward_incoming_call", "Forward Incoming Call"),
+    ("remotecancel", "action_url.call_remote_canceled", "Call Remote Canceled"),
+    ("remotebusy", "action_url.remote_busy", "Remote Busy"),
+    ("cancelout", "action_url.cancel_callout", "Cancel Call Out"),
+    ("transfer", "action_url.transfer_finished", "Transfer Finished"),
+]
+EVENTS = [e[0] for e in EVENT_DEFS]
+EVENT_PARAMS = {e[0]: e[1] for e in EVENT_DEFS}
+EVENT_LABELS = {e[0]: e[2] for e in EVENT_DEFS}
+RING_TIMEOUT = 120      # שיחה נכנסת שמצלצלת יותר מזה - נחשבת שהסתיימה
+DIAL_TIMEOUT = 120      # שיחה יוצאת שלא התחברה
 
 
 # ============================================================================
@@ -1336,6 +1340,7 @@ class App:
         self.call_lock = threading.RLock()
         self.incall_hidden = False
         self.seen_events = {}
+        self.idle_supported = False
         self.active_call = None
         self.last_dial = None
         self.connected = None
@@ -1380,6 +1385,7 @@ class App:
         self.register_hotkey()
         threading.Thread(target=self.clipboard_loop, daemon=True).start()
         threading.Thread(target=self.status_loop, daemon=True).start()
+        threading.Thread(target=self.watchdog_loop, daemon=True).start()
         if self.cfg.get("auto_update") and getattr(sys, "frozen", False) and not self.selftest:
             threading.Thread(target=lambda: (time.sleep(20), self.check_update()), daemon=True).start()
         if not self.cfg.get("phone_ip") and not self.selftest:
@@ -1946,6 +1952,9 @@ class App:
 
     def _handle_event(self, e, key, num, name, ev):
         now = time.time()
+        tgt = self.calls.get(key) or (self._find_call(num) if num else None)
+        if tgt is not None:
+            tgt["last"] = now
         if not self.calls:
             self.incall_hidden = False
         if e == "incoming":
@@ -2008,10 +2017,44 @@ class App:
                 self._end_call(info, now)
             self.refresh_ui("history")
         elif e == "idle":
-            # הטלפון חזר למצב רגיל: אין אף שיחה
+            # הטלפון חזר למצב רגיל: אין אף שיחה (הדיווח הכי אמין)
+            self.idle_supported = True
             for k in list(self.calls):
                 self._end_call(self.calls.pop(k), now)
             self.refresh_ui("history")
+        elif e == "busy":
+            # הטלפון עבר ממצב רגיל לתפוס: כל שיחה ישנה (שהסיום שלה הלך לאיבוד) - נמחקת
+            for k, c in list(self.calls.items()):
+                if now - c.get("last", c.get("start", now)) > 3:
+                    self._end_call(self.calls.pop(k), now, quiet=True)
+        elif e in ("reject", "forward", "remotecancel"):
+            # שיחה נכנסת שהסתיימה בלי מענה כאן
+            info = tgt if (tgt is not None and not tgt.get("answered")) else None
+            if info is None:
+                ring = self._ringing()
+                info = ring[-1] if ring else None
+            if info is not None:
+                self.calls.pop(info["key"], None)
+                self._end_call(info, now, quiet=(e != "remotecancel"))
+                self.refresh_ui("history")
+        elif e in ("remotebusy", "cancelout"):
+            # שיחה יוצאת שלא התחברה
+            outs = [c for c in self.calls.values() if c.get("dir") == "out" and not c.get("answered")]
+            info = tgt if (tgt is not None and not tgt.get("answered")) else (outs[-1] if outs else None)
+            if info is not None:
+                self.calls.pop(info["key"], None)
+                self._end_call(info, now)
+        elif e == "transfer":
+            live = [c for c in self._answered() if not c.get("held")] or self._answered()
+            if live:
+                info = live[-1]
+                self.calls.pop(info["key"], None)
+                self._end_call(info, now)
+                self.refresh_ui("history")
+        elif e == "onhook":
+            # השפופרת הונחה. אם הטלפון לא שולח Busy To Idle - בודקים אחרי 3 שניות שלא התחילה פעילות חדשה
+            if not self.idle_supported and self.calls:
+                threading.Thread(target=self._onhook_check, args=(now,), daemon=True).start()
         self._recompute_active()
         self._audio_after_change()
         self._sync_call_popup()
@@ -2031,6 +2074,8 @@ class App:
         """אחרי כל אירוע: חלון צלצול / שיחה ממתינה / שיחה פעילה / סגירה."""
         if self._ringing():
             return  # חלון צלצול או שיחה ממתינה כבר מוצג
+        if self.popup_payloads.get("call", {}).get("type") in ("incoming", "waiting") and not self._answered():
+            self.close_popup("call")
         payload = self._incall_payload()
         if not payload or not self.cfg.get("incall_popup", True) or self.incall_hidden:
             if self.popup_payloads.get("call", {}).get("type") in ("incall", "incoming", "waiting") or not payload:
@@ -2043,11 +2088,15 @@ class App:
         else:
             self.popup("call", payload, 128)
 
-    def _end_call(self, info, now):
+    def _end_call(self, info, now, quiet=False):
         dur = int(now - info["est"]) if info.get("answered") and info.get("est") else None
         if info.get("dir") == "in":
             if info.get("answered"):
                 self.store.add_history("in", info["number"], dur, "phone")
+            elif quiet:
+                h = self.store.add_history("missed", info["number"], None, "phone")
+                h["seen"] = True
+                self.store.save_history()
             else:
                 self.store.add_history("missed", info["number"], None, "phone")
                 self.update_tray_icon()
@@ -2057,6 +2106,48 @@ class App:
                                                "style": "primary"}], timeout=30)
         else:
             self.store.update_last_out(info["number"], dur)
+
+    def _after_change(self):
+        self._recompute_active()
+        self._audio_after_change()
+        self._sync_call_popup()
+        self.refresh_ui("call")
+        self.refresh_ui("history")
+
+    def _onhook_check(self, t):
+        time.sleep(3)
+        with self.call_lock:
+            if self.idle_supported:
+                return
+            if any(c.get("last", 0) > t + 0.2 for c in self.calls.values()):
+                return
+            for k in list(self.calls):
+                if not self.calls[k].get("held"):
+                    self._end_call(self.calls.pop(k), time.time(), quiet=True)
+            log.info("ended calls after on-hook")
+        self._after_change()
+
+    def watchdog_loop(self):
+        """בדיקה כל 10 שניות: שיחות 'תקועות' שלא קיבלו דיווח סיום."""
+        while True:
+            time.sleep(10)
+            try:
+                now = time.time()
+                changed = False
+                with self.call_lock:
+                    for k, c in list(self.calls.items()):
+                        age = now - c.get("last", c.get("start", now))
+                        if not c.get("answered") and c.get("dir") == "in" and age > RING_TIMEOUT:
+                            self._end_call(self.calls.pop(k), now)
+                            changed = True
+                        elif not c.get("answered") and c.get("dir") == "out" and age > DIAL_TIMEOUT:
+                            self.calls.pop(k)
+                            changed = True
+                if changed:
+                    log.info("watchdog cleared stale calls")
+                    self._after_change()
+            except Exception as e:
+                log.info("watchdog error: %s", e)
 
     def _force_end_after_hangup(self, keys_before):
         """אחרי 'נתק' מהחייגן: אם תוך 5 שניות לא הגיע דיווח סיום - מסיימים בעצמנו."""
@@ -2093,13 +2184,16 @@ class App:
 
     def setup_phone_events(self):
         urls = self.event_urls()
-        params = {EVENT_PARAMS[e]: u for e, u in urls.items()}
-        params["features.action_uri_limit_ip"] = "any"
+        items = [(EVENT_PARAMS[e], u) for e, u in urls.items()]
+        items.append(("features.action_uri_limit_ip", "any"))
+        phone = YealinkPhone(self.cfg)
         try:
-            r = YealinkPhone(self.cfg).set_config(params)
-            if r.status_code == 200:
-                return {"ok": True}
-            return {"ok": False, "error": explain_error(r)}
+            for i in range(0, len(items), 8):      # הטלפון מקבל עד 10 פרמטרים בפקודה
+                r = phone.set_config(dict(items[i:i + 8]))
+                if r.status_code != 200:
+                    return {"ok": False, "error": explain_error(r)}
+                time.sleep(0.4)
+            return {"ok": True}
         except Exception as e:
             return {"ok": False, "error": explain_error(e)}
 
@@ -2312,6 +2406,34 @@ class App:
             g("/idle/$call_id/$remote/$display_remote"); time.sleep(1.5)
             step("idle event ends call + closes popup", had and not self.calls and "call" not in self.popups,
                  (had, self.calls, list(self.popups)))
+            # תרחישים נוספים
+            def scen(name, events):
+                for path in events:
+                    g(path); time.sleep(0.6)
+                time.sleep(1.0)
+                step(name, not self.calls and "call" not in self.popups, (list(self.calls), list(self.popups)))
+                with self.call_lock:
+                    self.calls.clear()
+                self._after_change(); time.sleep(0.5)
+            scen("reject from phone", ["/incoming/R1/sip:0551000001@x/R", "/reject/R1/sip:0551000001@x/R"])
+            scen("caller hung up before answer", ["/incoming/R2/sip:0551000002@x/R", "/remotecancel/R2/sip:0551000002@x/R"])
+            scen("forwarded", ["/incoming/R3/sip:0551000003@x/R", "/forward/R3/sip:0551000003@x/R"])
+            scen("outgoing busy", ["/outgoing/O1/sip:0551000004@x/O", "/remotebusy/O1/sip:0551000004@x/O"])
+            scen("outgoing cancelled", ["/outgoing/O2/sip:0551000005@x/O", "/cancelout/O2/sip:0551000005@x/O"])
+            scen("transfer finished", ["/incoming/T1/sip:0551000006@x/T", "/established/T1/sip:0551000006@x/T",
+                                       "/transfer/T1/sip:0551000006@x/T"])
+            scen("terminated with no ids", ["/incoming/N1/sip:0551000007@x/N", "/established/N1/sip:0551000007@x/N",
+                                            "/terminated/$call_id/$remote/$display_remote"])
+            g("/incoming/S1/sip:0551000008@x/S"); g("/established/S1/sip:0551000008@x/S"); time.sleep(4)
+            g("/busy/$call_id/$remote/$display_remote"); time.sleep(0.3)
+            g("/incoming/S2/sip:0551000009@x/S2"); time.sleep(1)
+            step("idle-to-busy clears stale call", list(self.calls) == ["S2"], list(self.calls))
+            g("/reject/S2/sip:0551000009@x/S2"); time.sleep(1)
+            self.idle_supported = False
+            g("/outgoing/H1/sip:0551000010@x/H"); g("/established/H1/sip:0551000010@x/H"); time.sleep(1)
+            g("/onhook/$call_id/$remote/$display_remote"); time.sleep(4.5)
+            step("on-hook ends call when idle not supported", not self.calls and "call" not in self.popups,
+                 (list(self.calls), list(self.popups)))
             # סיום בלי שום דיווח, אחרי 'נתק' מהחייגן
             g("/incoming/D4/sip:0544444444@x/D"); time.sleep(0.5)
             g("/established/D4/sip:0544444444@x/D"); time.sleep(1)

@@ -697,7 +697,7 @@ async function fillSettings(keepInputs) {
   const le = S.last_event;
   $('lastEv').className = 'note show ' + (le && le.from_phone ? 'ok' : 'info');
   const seen = S.seen_events || {};
-  const need = ['incoming', 'established', 'terminated', 'idle'];
+  const need = ['incoming', 'established', 'terminated', 'idle', 'busy', 'onhook'];
   const chips = need.map(e => `<span style="white-space:nowrap">${seen[e] ? '✓' : '✗'} ${S.event_labels[e]}</span>`).join(' · ');
   $('lastEv').innerHTML = le && le.from_phone
     ? `✓ הטלפון מדווח למחשב. דיווח אחרון: ${timeLabel(le.ts)}<br><span style="direction:ltr;display:inline-block;margin-top:4px">${chips}</span>`
