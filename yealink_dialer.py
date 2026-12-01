@@ -43,7 +43,7 @@ except Exception as _e:  # pragma: no cover
     webview = None
     _WEBVIEW_ERR = repr(_e)
 
-APP_VERSION = "2.3.0"
+APP_VERSION = "2.3.1"
 APP_NAME = "YealinkDialer"
 APP_TITLE = "חייגן Yealink"
 REPO = "96380086a-create/YealinkDialer."
@@ -95,7 +95,7 @@ DEFAULTS = {
              "swap": "ASW:{held_id}"},
 }
 
-EVENTS = ["incoming", "outgoing", "established", "terminated", "hold", "unhold"]
+EVENTS = ["incoming", "outgoing", "established", "terminated", "hold", "unhold", "idle"]
 EVENT_PARAMS = {
     "incoming": "action_url.incoming_call",
     "outgoing": "action_url.outgoing_call",
@@ -103,6 +103,7 @@ EVENT_PARAMS = {
     "terminated": "action_url.call_terminated",
     "hold": "action_url.hold",
     "unhold": "action_url.unhold",
+    "idle": "action_url.busy_to_idle",
 }
 EVENT_LABELS = {
     "incoming": "Incoming Call",
@@ -111,6 +112,7 @@ EVENT_LABELS = {
     "terminated": "Terminated",
     "hold": "Hold",
     "unhold": "UnHold",
+    "idle": "Busy To Idle",
 }
 
 
@@ -1333,6 +1335,7 @@ class App:
         self.calls = {}             # key -> info
         self.call_lock = threading.RLock()
         self.incall_hidden = False
+        self.seen_events = {}
         self.active_call = None
         self.last_dial = None
         self.connected = None
@@ -1440,7 +1443,7 @@ class App:
             "event_error": self.event_error,
             "connected": self.connected, "active_call": self.active_call, "calls": self.calls_view(),
             "last_dial": self.last_dial, "missed": self.store.unseen_missed(),
-            "update": self.update_info, "is_win": IS_WIN, "last_event": self.last_event,
+            "update": self.update_info, "is_win": IS_WIN, "last_event": self.last_event, "seen_events": self.seen_events,
             "hotkey_ok": keyboard is not None,
         }
 
@@ -1857,6 +1860,9 @@ class App:
                 time.sleep(1.5)
                 r = phone.action("answer")
             elif name in DEFAULTS["keys"]:
+                if name == "hangup":
+                    live = [k for k, c in self.calls.items() if c.get("answered") and not c.get("held")]
+                    threading.Thread(target=self._force_end_after_hangup, args=(live,), daemon=True).start()
                 if name in ("reject",):
                     self.close_popup("call")
                 if name == "hangup":
@@ -1894,6 +1900,8 @@ class App:
             return
         self.last_event = {"ts": time.time(), "event": ev["event"], "src": src_ip,
                            "from_phone": src_ip == phone_ip}
+        if src_ip == phone_ip:
+            self.seen_events[ev["event"]] = time.time()
         self.refresh_ui("settings")
         e, num = ev["event"], ev["number"]
         key = ev["call_id"] or num
@@ -1992,20 +2000,17 @@ class App:
             info = self.calls.pop(key, None) or self._pop_call(num)
             if info is None and len(self.calls) == 1:
                 info = self.calls.pop(next(iter(self.calls)))
+            if info is None and self.calls and not num:
+                # אין פרטים מזהים: מסיימים את השיחה הפעילה (לא את זו שבהמתנה)
+                live = [k for k, c in self.calls.items() if not c.get("held")] or list(self.calls)
+                info = self.calls.pop(live[-1])
             if info:
-                dur = int(now - info["est"]) if info.get("answered") and info.get("est") else None
-                if info.get("dir") == "in":
-                    if info.get("answered"):
-                        self.store.add_history("in", info["number"], dur, "phone")
-                    else:
-                        self.store.add_history("missed", info["number"], None, "phone")
-                        self.update_tray_icon()
-                        nm = info.get("name")
-                        self.toast("שיחה שלא נענתה", f"{nm + ' · ' if nm else ''}{pretty(info['number'])}",
-                                   "missed", actions=[{"label": "חזור", "action": "dial:" + info["number"],
-                                                       "style": "primary"}], timeout=30)
-                else:
-                    self.store.update_last_out(info["number"], dur)
+                self._end_call(info, now)
+            self.refresh_ui("history")
+        elif e == "idle":
+            # הטלפון חזר למצב רגיל: אין אף שיחה
+            for k in list(self.calls):
+                self._end_call(self.calls.pop(k), now)
             self.refresh_ui("history")
         self._recompute_active()
         self._audio_after_change()
@@ -2037,6 +2042,40 @@ class App:
             self.js("update()", self.popups["call"])
         else:
             self.popup("call", payload, 128)
+
+    def _end_call(self, info, now):
+        dur = int(now - info["est"]) if info.get("answered") and info.get("est") else None
+        if info.get("dir") == "in":
+            if info.get("answered"):
+                self.store.add_history("in", info["number"], dur, "phone")
+            else:
+                self.store.add_history("missed", info["number"], None, "phone")
+                self.update_tray_icon()
+                nm = info.get("name")
+                self.toast("שיחה שלא נענתה", f"{nm + ' · ' if nm else ''}{pretty(info['number'])}",
+                           "missed", actions=[{"label": "חזור", "action": "dial:" + info["number"],
+                                               "style": "primary"}], timeout=30)
+        else:
+            self.store.update_last_out(info["number"], dur)
+
+    def _force_end_after_hangup(self, keys_before):
+        """אחרי 'נתק' מהחייגן: אם תוך 5 שניות לא הגיע דיווח סיום - מסיימים בעצמנו."""
+        time.sleep(5)
+        with self.call_lock:
+            changed = False
+            for k in keys_before:
+                c = self.calls.get(k)
+                if c and not c.get("held"):
+                    self._end_call(self.calls.pop(k), time.time())
+                    changed = True
+            if changed:
+                log.info("forced end after hangup (no terminated event)")
+                self._recompute_active()
+                self._audio_after_change()
+                self._sync_call_popup()
+        if changed:
+            self.refresh_ui("call")
+            self.refresh_ui("history")
 
     def _find_call(self, num):
         k = digits_key(num)
@@ -2266,6 +2305,23 @@ class App:
             g("/terminated/A1/sip:0521111111@x/A"); time.sleep(1.5)
             step("all calls cleared", not self.calls and self.active_call is None, self.calls)
             step("in-call popup closed", "call" not in self.popups, list(self.popups))
+            # סיום בלי Terminated: רק Busy To Idle
+            g("/incoming/C3/sip:0543333333@x/C"); time.sleep(0.5)
+            g("/established/C3/sip:0543333333@x/C"); time.sleep(1.5)
+            had = "call" in self.popups
+            g("/idle/$call_id/$remote/$display_remote"); time.sleep(1.5)
+            step("idle event ends call + closes popup", had and not self.calls and "call" not in self.popups,
+                 (had, self.calls, list(self.popups)))
+            # סיום בלי שום דיווח, אחרי 'נתק' מהחייגן
+            g("/incoming/D4/sip:0544444444@x/D"); time.sleep(0.5)
+            g("/established/D4/sip:0544444444@x/D"); time.sleep(1)
+            saved_ip = self.cfg.get("phone_ip")
+            self.cfg["phone_ip"] = "127.0.0.1:9"   # אין טלפון: הפקודה תיכשל, אבל הניקוי חייב לקרות
+            self.call_action("hangup")
+            self.cfg["phone_ip"] = saved_ip
+            time.sleep(6.5)
+            step("hangup without terminated clears call", not self.calls and "call" not in self.popups,
+                 (self.calls, list(self.popups)))
             self.js("go('history')")
             time.sleep(1.5)
             hn = self.main_win.evaluate_js("document.querySelectorAll('#historyList .row').length")
