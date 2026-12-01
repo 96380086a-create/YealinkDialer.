@@ -1481,7 +1481,7 @@ class App:
             width = 372
             x, y = self._popup_xy(slot, height)
             payload["_h"] = height
-            payload["pid"] = self._popup_seq + 1
+            payload["pid"] = getattr(self, "_popup_seq", 0) + 1
             url = os.path.join(UI_DIR, "popup.html")
             kwargs = dict(url=url, js_api=self.api, width=width, height=height, x=x, y=y,
                           frameless=True, on_top=True, resizable=False, focus=focus,
