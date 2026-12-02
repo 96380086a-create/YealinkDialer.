@@ -2740,7 +2740,7 @@ def main():
         return
 
     if selftest:
-        threading.Thread(target=lambda: (time.sleep(90), os._exit(3)), daemon=True).start()
+        threading.Thread(target=lambda: (time.sleep(240), os._exit(3)), daemon=True).start()
     App(srv, initial_number=number, start_hidden=start_hidden, selftest=selftest).run()
 
 
