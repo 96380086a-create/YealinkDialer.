@@ -56,6 +56,26 @@
   .rb.answer { background: #22c55e; box-shadow: 0 6px 18px rgba(34,197,94,.4); }
   .rb.reject { background: #ef4444; box-shadow: 0 6px 18px rgba(239,68,68,.35); }
   .rb.save { flex: 0 0 46px; background: rgba(255,255,255,.15); }
+  .incoming.in2 { background: radial-gradient(130% 150% at 90% 0%, color-mix(in srgb, var(--accent) 85%, white) 0%,
+      color-mix(in srgb, var(--accent-2) 75%, #0b1030) 55%, #0b1030 100%); padding: 12px 16px 14px; }
+  .ring.big { width: 72px; height: 72px; }
+  .ring.big .avatar { width: 72px; height: 72px; font-size: 26px; }
+  .incoming .who .pn { font-size: 14.5px; opacity: .9; direction: ltr; unicode-bidi: isolate; display: inline-block; letter-spacing: .5px; }
+  .incoming .note { margin-top: 4px; font-size: 12px; background: rgba(255,255,255,.14); border-radius: 8px; padding: 3px 8px;
+      display: inline-block; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .incoming .note.dim { background: transparent; padding: 0; opacity: .7; }
+  .slide { position: relative; height: 54px; border-radius: 27px; background: rgba(255,255,255,.14); margin-top: 12px;
+      display: flex; align-items: center; justify-content: space-between; padding: 0 16px; font-weight: 700; font-size: 13px; transition: background .15s; }
+  .slide .sl-r { color: #86efac; display: inline-flex; gap: 6px; align-items: center; }
+  .slide .sl-l { color: #fca5a5; display: inline-flex; gap: 6px; align-items: center; }
+  .slide svg { width: 16px; height: 16px; }
+  .slide.to-ans { background: rgba(34,197,94,.35); } .slide.to-rej { background: rgba(239,68,68,.35); }
+  .knob { position: absolute; left: calc(50% - 23px); top: 4px; width: 46px; height: 46px; border-radius: 50%; background: #fff; color: #16a34a;
+      display: grid; place-items: center; cursor: grab; box-shadow: 0 4px 14px rgba(0,0,0,.3); transition: transform .25s; touch-action: none;
+      animation: nudge 1.6s ease-in-out infinite; }
+  .knob svg { width: 22px; height: 22px; }
+  .slide.to-ans .knob, .slide.to-rej .knob, .knob:active { animation: none; }
+  @keyframes nudge { 0%,100% { margin-left: 0 } 25% { margin-left: 6px } 75% { margin-left: -6px } }
   .incoming.waiting { background: radial-gradient(120% 140% at 85% 0%, #b45309 0%, #7c2d12 60%, #451a03 100%); }
   .incoming.waiting .lbl i { background: #fbbf24; }
   .incoming.waiting .main { margin-top: 8px; }
@@ -109,7 +129,7 @@ async function render(slot) {
   if (!api) await new Promise(r => onApiReady(r));
   P = await api.get_popup(slot);
   if (!P) return;
-  applyTheme(P.theme);
+  applyTheme(P.theme, P.accent);
   const root = document.getElementById('root');
   if (P.type === 'incoming') root.innerHTML = incomingHTML();
   else if (P.type === 'waiting') root.innerHTML = waitingHTML();
@@ -121,6 +141,7 @@ async function render(slot) {
   if (P.type === 'incall') startDur();
   root.querySelectorAll('[data-act]').forEach(b => b.onclick = () => doAct(b.dataset.act));
   if (P.type === 'incall') bindIncall();
+  if (P.type === 'incoming') bindSlide();
   if (P.timeout) startTimer(P.timeout);
   document.body.onmouseenter = () => stopTimer();
   document.body.onmouseleave = () => { if (P.timeout) startTimer(Math.max(3, remaining)); };
@@ -181,7 +202,7 @@ async function update() {          // נקרא מ-Python כשמצב השיחה �
   const n = await api.get_popup(P.slot);
   if (!n) return;
   if (n.number !== P.number) typed = '';
-  P = n; applyTheme(P.theme); rerender();
+  P = n; applyTheme(P.theme, P.accent); rerender();
 }
 document.addEventListener('keydown', e => {
   if (!P || P.type !== 'incall' || !kpOpen) return;
@@ -205,16 +226,42 @@ function offerHTML() {
   return `<div class="wrap">${head(P.title, 'info')}<div class="items">${items}</div><div class="timer" id="tm"></div></div>`;
 }
 function incomingHTML() {
-  return `<div class="incoming">
+  const last = P.last_ts ? `שיחה אחרונה: ${dayLabel(P.last_ts)}` : '';
+  const answer = P.answer_style === 'slide'
+    ? `<div class="slide" id="slide"><span class="sl-l">${svg('phoneoff')} דחה</span><span class="sl-r">ענה ${svg('phone')}</span>
+         <div class="knob" id="knob">${svg('phone')}</div></div>`
+    : `<div class="btnrow">
+        <button class="rb reject" data-act="reject">${svg('phoneoff')}דחה</button>
+        <button class="rb answer" data-act="answer">${svg('phone')}ענה</button>
+        ${!P.known && P.number ? `<button class="rb save" data-act="save" title="שמור כאיש קשר">${svg('useradd')}</button>` : ''}
+      </div>`;
+  return `<div class="incoming in2">
     <button class="x" data-act="close" title="הסתר">${svg('x')}</button>
     <div class="lbl"><i></i>שיחה נכנסת</div>
-    <div class="main"><div class="ring">${avatarHTML(P.name, P.number)}</div>
-      <div class="who"><b>${esc(P.name || P.pretty || 'מספר חסוי')}</b>${P.name ? `<span>${esc(P.pretty)}</span>` : ''}</div></div>
-    <div class="btnrow">
-      <button class="rb reject" data-act="reject">${svg('phoneoff')}דחה</button>
-      <button class="rb answer" data-act="answer">${svg('phone')}ענה</button>
-      ${!P.known && P.number ? `<button class="rb save" data-act="save" title="שמור כאיש קשר">${svg('useradd')}</button>` : ''}
-    </div></div>`;
+    <div class="main"><div class="ring big">${avatarHTML(P.name, P.number)}</div>
+      <div class="who"><b>${esc(P.name || P.pretty || 'מספר חסוי')}</b>${P.name ? `<span class="pn">${esc(P.pretty)}</span>` : ''}
+        ${P.note ? `<div class="note">${esc(P.note)}</div>` : (last ? `<div class="note dim">${esc(last)}</div>` : '')}</div></div>
+    ${answer}</div>`;
+}
+function bindSlide() {
+  const sl = document.getElementById('slide'), k = document.getElementById('knob');
+  if (!sl) return;
+  let x0 = null, dx = 0;
+  const max = () => sl.clientWidth / 2 - k.clientWidth / 2 - 4;
+  k.onpointerdown = e => { x0 = e.clientX; k.setPointerCapture(e.pointerId); k.style.transition = 'none'; };
+  k.onpointermove = e => {
+    if (x0 === null) return;
+    dx = Math.max(-max(), Math.min(max(), e.clientX - x0));
+    k.style.transform = `translateX(${dx}px)`;
+    sl.classList.toggle('to-ans', dx < -max() * .45); sl.classList.toggle('to-rej', dx > max() * .45);
+  };
+  k.onpointerup = () => {
+    if (x0 === null) return; x0 = null; k.style.transition = '';
+    if (dx < -max() * .7) { k.style.transform = `translateX(${-max()}px)`; doAct('answer'); }
+    else if (dx > max() * .7) { k.style.transform = `translateX(${max()}px)`; doAct('reject'); }
+    else { k.style.transform = ''; sl.classList.remove('to-ans', 'to-rej'); }
+    dx = 0;
+  };
 }
 function waitingHTML() {
   return `<div class="incoming waiting">

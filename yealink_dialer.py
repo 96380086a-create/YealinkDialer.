@@ -43,7 +43,7 @@ except Exception as _e:  # pragma: no cover
     webview = None
     _WEBVIEW_ERR = repr(_e)
 
-APP_VERSION = "2.5.0"
+APP_VERSION = "2.6.0"
 APP_NAME = "YealinkDialer"
 APP_TITLE = "חייגן Yealink"
 REPO = "96380086a-create/YealinkDialer."
@@ -89,6 +89,9 @@ DEFAULTS = {
     "strip_suffix": "201",      # חלון קטן בזמן שיחה: משך + מקלדת שלוחות
     "ring_file": "",           # קובץ WAV מותאם (ריק = צלצול מובנה)
     "ring_volume": 70,
+    "ring_style": "default",
+    "accent": "blue",          # blue / green / purple / orange / teal / pink
+    "answer_style": "buttons", # buttons / slide
     "duck_mode": "mute",       # off / lower / mute - מוזיקה ושאר צלילים במחשב
     "duck_when": "ring",       # ring / answer
     # שמות המקשים שנשלחים לטלפון (ניתן לשנות אם הקושחה שונה)
@@ -857,6 +860,128 @@ def _write_default_ring(path):
         w.writeframes(b"".join(struct.pack("<h", int(max(-1, min(1, x)) * 30000)) for x in frames))
 
 
+RING_STYLES = [
+    ("default", "מובנה (מרימבה עולה)"),
+    ("classic", "קלאסי"),
+    ("oldbell", "פעמון ישן"),
+    ("retro", "רטרו נייד"),
+    ("digital", "דיגיטלי"),
+    ("chime", "פעמוני דלת"),
+    ("soft", "עדין"),
+    ("pulse", "פולס מודרני"),
+]
+RING_VER = 1
+
+
+def synth_ring(style, path):
+    """מייצר קובץ צלצול WAV (מנגינות מקוריות, בלי קבצים חיצוניים)."""
+    import math, wave, struct, random
+    sr = 22050
+    out = []
+
+    def silence(sec):
+        out.extend([0.0] * int(sr * sec))
+
+    def tone(freqs, sec, decay=0.0, attack=0.004, wave_="sine", amp=0.8, am=0.0):
+        n = int(sr * sec)
+        for i in range(n):
+            t = i / sr
+            env = min(1.0, t / attack) if attack else 1.0
+            if decay:
+                env *= math.exp(-t * decay)
+            env *= min(1.0, (n - i) / (sr * 0.006))  # בלי קליק בסוף
+            v = 0.0
+            for f, a in freqs:
+                ph = 2 * math.pi * f * t
+                if wave_ == "square":
+                    v += a * (1.0 if math.sin(ph) >= 0 else -1.0) * 0.55
+                elif wave_ == "tri":
+                    v += a * (2 / math.pi) * math.asin(math.sin(ph))
+                else:
+                    v += a * math.sin(ph)
+            if am:
+                v *= 0.5 + 0.5 * math.sin(2 * math.pi * am * t)
+            out.append(v * env * amp)
+
+    def note(f, sec, **kw):
+        tone([(f, 0.75), (f * 2, 0.18), (f * 3, 0.07)], sec, **kw)
+
+    if style == "classic":
+        # צלצול טלפון שולחני: שני תדרים, רעידה מהירה
+        for _ in range(2):
+            tone([(440, 0.5), (480, 0.5)], 0.95, am=20, amp=0.85)
+            silence(0.25)
+        silence(1.6)
+    elif style == "oldbell":
+        # פעמון מכני: הקשות מהירות על פעמון מתכת
+        partials = [(1180, 0.6), (2950, 0.25), (5300, 0.12), (1720, 0.18)]
+        for _ in range(2):
+            for _ in range(26):
+                tone(partials, 0.04, decay=22, attack=0.001, amp=0.75)
+            silence(0.35)
+        silence(1.4)
+    elif style == "retro":
+        # רטרו נייד: מנגינה מקורית בגל ריבועי, כמו טלפונים של פעם
+        seq = [(784, .12), (988, .12), (1175, .24), (988, .12), (1319, .24), (1175, .12), (988, .12), (784, .3),
+               (880, .12), (1047, .12), (1319, .24), (1175, .36)]
+        for _ in range(2):
+            for f, d in seq:
+                tone([(f, 1.0)], d * 0.9, wave_="square", amp=0.42)
+                silence(d * 0.1)
+            silence(0.5)
+        silence(1.0)
+    elif style == "digital":
+        for _ in range(2):
+            for _ in range(4):
+                tone([(1400, 0.8), (2800, 0.15)], 0.07, wave_="square", amp=0.45)
+                silence(0.05)
+            silence(0.35)
+        silence(1.4)
+    elif style == "chime":
+        # פעמוני דלת: שלושה צלילים יורדים עם הד ארוך
+        def bell(f, sec):
+            tone([(f, 0.6), (f * 2.0, 0.2), (f * 2.76, 0.12), (f * 5.4, 0.05)], sec, decay=2.6, attack=0.002, amp=0.8)
+        bell(1046.5, 0.55); bell(830.6, 0.55); bell(659.3, 1.4)
+        silence(0.9)
+    elif style == "soft":
+        # עדין: צליל רך שעולה ויורד
+        for f1, f2 in ((523.3, 659.3), (587.3, 784)):
+            n = int(sr * 1.1)
+            for i in range(n):
+                t = i / sr
+                env = math.sin(math.pi * t / 1.1) ** 2
+                v = 0.6 * math.sin(2 * math.pi * f1 * t) + 0.4 * math.sin(2 * math.pi * f2 * t)
+                out.append(v * env * 0.7)
+            silence(0.15)
+        silence(1.5)
+    elif style == "pulse":
+        # פולס מודרני: צלילים קצרים ורכים בקצב
+        seq = [659.3, 880, 659.3, 987.8, 880, 659.3]
+        for _ in range(2):
+            for f in seq:
+                tone([(f, 0.7), (f * 2, 0.12)], 0.11, decay=14, wave_="tri", amp=0.85)
+                silence(0.04)
+            silence(0.45)
+        silence(1.2)
+    else:  # default - כמו בגרסאות הקודמות
+        for _rep in range(2):
+            for f in (659.25, 783.99, 987.77):
+                n = int(sr * 0.14)
+                for i in range(n):
+                    t = i / sr
+                    env = math.exp(-t * 9) * min(1.0, i / 120)
+                    out.append(env * (0.7 * math.sin(2 * math.pi * f * t) + 0.3 * math.sin(4 * math.pi * f * t)))
+            silence(0.18)
+        silence(1.4)
+    peak = max(1e-6, max(abs(x) for x in out))
+    k = 0.92 / peak
+    with wave.open(path, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(sr)
+        w.writeframes(b"".join(struct.pack("<h", int(max(-1, min(1, x * k)) * 32000)) for x in out))
+
+
 def _scaled_wav(src, dst, volume):
     """מעתיק קובץ WAV ומנמיך לעוצמה המבוקשת (0-100). רק 16 ביט; אחרת מעתיק כמו שהוא."""
     import wave, array, shutil
@@ -895,10 +1020,13 @@ class Ringer:
         cfg = self.app.cfg
         src = cfg.get("ring_file") or ""
         if not (src and os.path.exists(src) and src.lower().endswith(".wav")):
-            src = os.path.join(DATA_DIR, "ring_default.wav")
+            style = cfg.get("ring_style") or "default"
+            if style not in dict(RING_STYLES):
+                style = "default"
+            src = os.path.join(DATA_DIR, f"ring_{style}_v{RING_VER}.wav")
             if not os.path.exists(src):
                 os.makedirs(DATA_DIR, exist_ok=True)
-                _write_default_ring(src)
+                synth_ring(style, src)
         sig = (src, os.path.getmtime(src), cfg.get("ring_volume", 70))
         if sig != self._sig or not os.path.exists(self.path):
             _scaled_wav(src, self.path, cfg.get("ring_volume", 70))
@@ -1140,7 +1268,10 @@ class Api:
     def send_dtmf(self, digits):
         return self._app.send_dtmf(digits)
 
-    def test_ring(self):
+    def test_ring(self, style=None):
+        if style:
+            self._app.cfg["ring_style"] = style
+            self._app.cfg["ring_file"] = ""
         return self._app.test_ring()
 
     def stop_ring(self):
@@ -1302,6 +1433,16 @@ class Api:
         return {"ok": True, "path": path}
 
     # ---- היסטוריה
+    def number_history(self, numbers):
+        keys = {digits_key(n) for n in (numbers or []) if digits_key(n)}
+        cfg = self._app.cfg
+        out = []
+        for h in reversed(self._app.store.history[-1000:]):
+            n = strip_suffix(h["number"], cfg) if h["dir"] in ("in", "missed") else h["number"]
+            if digits_key(n) in keys:
+                out.append(dict(h, number=n, pretty=pretty(n)))
+        return out[:100]
+
     def get_history(self):
         st = self._app.store
         out = []
@@ -1467,7 +1608,7 @@ class App:
             "event_error": self.event_error,
             "connected": self.connected, "active_call": self.active_call, "calls": self.calls_view(),
             "last_dial": self.last_dial, "missed": self.store.unseen_missed(),
-            "update": self.update_info, "is_win": IS_WIN, "last_event": self.last_event, "seen_events": self.seen_events,
+            "update": self.update_info, "is_win": IS_WIN, "ring_styles": RING_STYLES, "last_event": self.last_event, "seen_events": self.seen_events,
             "hotkey_ok": keyboard is not None,
         }
 
@@ -1503,7 +1644,8 @@ class App:
             return
         with self.popup_lock:
             self.close_popup(slot)
-            payload = dict(payload, slot=slot, theme=self.cfg.get("theme", "auto"))
+            payload = dict(payload, slot=slot, theme=self.cfg.get("theme", "auto"),
+                           accent=self.cfg.get("accent", "blue"), answer_style=self.cfg.get("answer_style", "buttons"))
             self.popup_payloads[slot] = payload
             width = 372
             x, y = self._popup_xy(slot, height)
@@ -1993,8 +2135,12 @@ class App:
                 if self.cfg.get("ring_enable", True):
                     self.ringer.start()
                 if self.cfg.get("incoming_popup", True):
+                    c = self.store.find_by_number(num)
+                    last = next((h for h in reversed(self.store.history)
+                                 if digits_key(h["number"]) == digits_key(num)), None)
                     self.popup("call", {"type": "incoming", "number": num, "pretty": pretty(num),
-                                        "name": name, "known": known}, 196)
+                                        "name": name, "known": known, "note": (c or {}).get("note", ""),
+                                        "last_ts": last["ts"] if last else None}, 236)
         elif e == "outgoing":
             self.calls[key] = {"key": key, "call_id": ev["call_id"], "number": num, "name": name,
                                "start": now, "answered": False, "dir": "out", "held": False}
@@ -2221,7 +2367,7 @@ class App:
     def save_settings(self, data):
         old_port = self.cfg.get("event_port")
         for k in ("phone_ip", "username", "password", "hotkey", "prefix", "theme", "duck_mode", "duck_when",
-                  "strip_suffix"):
+                  "strip_suffix", "ring_style", "accent", "answer_style"):
             if k in data:
                 v = data[k]
                 self.cfg[k] = v if k == "password" else str(v).strip()

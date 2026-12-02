@@ -213,6 +213,64 @@
   .phone-line { display: flex; gap: 6px; margin-bottom: 6px; }
   .phone-line input { direction: ltr; text-align: right; }
 
+  /* ---------- מראה ---------- */
+  .swatches { display: flex; gap: 10px; flex-wrap: wrap; margin: 4px 0 8px; }
+  .sw { width: 34px; height: 34px; border-radius: 50%; border: 0; cursor: pointer; position: relative; box-shadow: var(--shadow-sm); }
+  .sw.on::after { content: ""; position: absolute; inset: -4px; border-radius: 50%; border: 2.5px solid var(--ink); }
+  .themes { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 10px; }
+  .th { border: 2px solid var(--line); border-radius: 12px; padding: 8px 4px 6px; cursor: pointer; background: var(--card); color: var(--ink);
+        font: inherit; font-size: 12px; font-weight: 600; display: flex; flex-direction: column; align-items: center; gap: 6px; }
+  .th i { width: 40px; height: 26px; border-radius: 7px; display: block; border: 1px solid rgba(0,0,0,.12); }
+  .th.on { border-color: var(--accent); background: var(--accent-soft); }
+  /* ---------- מועדפים ---------- */
+  #favTiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px 4px; margin: 0 0 8px; }
+  #favTiles:empty { display: none; }
+  .tile { display: flex; flex-direction: column; align-items: center; gap: 5px; padding: 8px 2px; border-radius: 14px; cursor: pointer; min-width: 0; }
+  .tile:hover { background: var(--card); box-shadow: var(--shadow-sm); }
+  .tile .avatar { width: 54px; height: 54px; font-size: 19px; box-shadow: 0 4px 12px rgba(0,0,0,.12); }
+  .tile span { font-size: 12px; font-weight: 600; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .favhead { font-size: 12px; font-weight: 700; color: var(--faint); margin: 2px 10px 4px; display: flex; align-items: center; gap: 5px; }
+  .favhead svg { width: 13px; height: 13px; color: #f59e0b; fill: #f59e0b; }
+  /* ---------- היסטוריה מקובצת ---------- */
+  .cnt { font-weight: 600; color: var(--muted); font-size: 13px; margin-right: 3px; }
+  .dirs { display: inline-flex; gap: 1px; vertical-align: -2px; }
+  .row .avatar { cursor: pointer; transition: transform .12s; }
+  .row .avatar:hover { transform: scale(1.07); }
+  /* ---------- כרטיס איש קשר ---------- */
+  #card { position: absolute; inset: 0; background: var(--bg); z-index: 20; overflow-y: auto; display: none; }
+  #card.show { display: block; animation: slidein .2s ease; }
+  .cv-top { position: relative; padding: 14px 16px 22px; text-align: center; color: #fff;
+            background: linear-gradient(160deg, var(--accent), var(--accent-2)); border-radius: 0 0 26px 26px; }
+  .cv-back { position: absolute; top: 12px; right: 12px; border: 0; background: rgba(255,255,255,.18); color: #fff; width: 34px; height: 34px;
+             border-radius: 50%; cursor: pointer; display: grid; place-items: center; }
+  .cv-back svg { width: 18px; height: 18px; transform: scaleX(-1); }
+  .cv-star { position: absolute; top: 12px; left: 12px; border: 0; background: rgba(255,255,255,.18); color: #fff; width: 34px; height: 34px;
+             border-radius: 50%; cursor: pointer; display: grid; place-items: center; }
+  .cv-star svg { width: 18px; height: 18px; } .cv-star.on svg { fill: #fde047; color: #fde047; }
+  .cv-top .avatar { width: 88px; height: 88px; font-size: 32px; margin: 18px auto 10px; box-shadow: 0 0 0 4px rgba(255,255,255,.3), 0 10px 24px rgba(0,0,0,.2); }
+  .cv-top h2 { margin: 0; font-size: 22px; font-weight: 800; }
+  .cv-top .sub { opacity: .85; font-size: 13px; margin-top: 2px; }
+  .cv-acts { display: flex; justify-content: center; gap: 18px; margin-top: 16px; }
+  .cv-act { border: 0; background: rgba(255,255,255,.18); color: #fff; width: 52px; height: 52px; border-radius: 50%; cursor: pointer;
+            display: grid; place-items: center; transition: background .15s, transform .1s; }
+  .cv-act:hover { background: rgba(255,255,255,.3); } .cv-act:active { transform: scale(.94); }
+  .cv-act.call { background: #22c55e; box-shadow: 0 6px 16px rgba(0,0,0,.18); } .cv-act.call:hover { background: #16a34a; }
+  .cv-act svg { width: 21px; height: 21px; }
+  .cv-lbls { display: flex; justify-content: center; gap: 18px; margin-top: 5px; font-size: 11px; font-weight: 600; opacity: .9; }
+  .cv-lbls span { width: 52px; text-align: center; }
+  .cv-body { padding: 14px 14px 20px; }
+  .cv-sec { background: var(--card); border-radius: 16px; box-shadow: var(--shadow-sm); margin-bottom: 12px; overflow: hidden; }
+  .cv-sec h4 { margin: 0; font-size: 12px; color: var(--faint); font-weight: 700; padding: 10px 14px 4px; }
+  .cv-ph { display: flex; align-items: center; gap: 10px; padding: 9px 14px; border-top: 1px solid var(--line); }
+  .cv-ph:first-of-type { border-top: 0; }
+  .cv-ph .t { flex: 1; } .cv-ph b { font-size: 15.5px; direction: ltr; unicode-bidi: isolate; display: inline-block; letter-spacing: .3px; }
+  .cv-ph small { display: block; color: var(--muted); font-size: 11.5px; }
+  .cv-note { padding: 4px 14px 12px; font-size: 13.5px; line-height: 1.55; white-space: pre-line; }
+  .cv-h { display: flex; align-items: center; gap: 10px; padding: 8px 14px; border-top: 1px solid var(--line); font-size: 13px; }
+  .cv-h .t { flex: 1; } .cv-h small { color: var(--muted); }
+  .cv-empty { padding: 6px 14px 12px; color: var(--faint); font-size: 13px; }
+  @keyframes slidein { from { transform: translateX(-24px); opacity: 0 } to { transform: none; opacity: 1 } }
+
   /* ---------- תפריט לחיצה ימנית ---------- */
   #ctxMenu { position: fixed; z-index: 70; min-width: 196px; background: var(--card); border-radius: 12px; padding: 5px;
     box-shadow: 0 10px 30px rgba(15,23,42,.22), 0 0 0 1px var(--line); display: none; }
@@ -258,6 +316,7 @@
 </div>
 
 <main>
+  <div id="card"></div>
   <!-- ===== חייגן ===== -->
   <section id="tab-dial" class="page">
     <div class="display-wrap">
@@ -287,6 +346,7 @@
       <button class="chip-btn" onclick="importContacts()"><span data-icon="upload" class="ic-inline"></span> ייבוא</button>
       <button class="chip-btn" onclick="exportContacts()"><span data-icon="download" class="ic-inline"></span> ייצוא</button>
     </div>
+    <div id="favWrap"></div>
     <div class="list" id="contactList"></div>
   </section>
 
@@ -326,6 +386,8 @@
       <p class="sub">כדי שהמחשב יקפיץ חלון כשמתקשרים, הטלפון צריך לדעת לאן לדווח. לחץ "הגדר בטלפון" והתוכנה תגדיר אותו אוטומטית. בפעם הראשונה Windows עשוי לשאול על חומת אש: לחץ "אפשר גישה".</p>
       <label class="switch">חלון קופץ בשיחה נכנסת<span class="tg"><input type="checkbox" id="s_incoming_popup"><span></span></span></label>
       <label class="switch"><div>חלון קטן בזמן שיחה<small>משך השיחה, מקלדת שלוחות והשתקה, בפינת המסך</small></div><span class="tg"><input type="checkbox" id="s_incall_popup"><span></span></span></label>
+      <div class="field" style="margin-top:8px"><label>סגנון מענה בחלון שיחה נכנסת</label>
+        <select id="s_answer_style"><option value="buttons">כפתורים</option><option value="slide">גרירה (שמאלה לענות, ימינה לדחות)</option></select></div>
       <label class="switch"><div>הסרת סיומת ממספרים נכנסים<small>למשל: <span class="num">0501234567201</span> יוצג ויחויג כ<span class="num">0501234567</span></small></div><span class="tg"><input type="checkbox" id="s_strip_suffix_enable"><span></span></span></label>
       <div class="field" id="suffixField"><label>הסיומת להסרה (כמה סיומות: מופרדות בפסיק)</label><input id="s_strip_suffix" class="ltr" placeholder="201"></div>
       <div class="btns"><button class="btn primary" onclick="setupEvents()">הגדר בטלפון אוטומטית</button>
@@ -340,10 +402,32 @@
     </div>
 
     <div class="card">
+      <h3><span data-icon="star"></span>מראה</h3>
+      <p class="sub">ערכת הצבעים חלה על החלון הראשי ועל כל החלונות הקופצים.</p>
+      <div class="themes" id="themes">
+        <button class="th" data-th="auto"><i style="background:linear-gradient(90deg,#f4f6fa 50%,#0e1320 50%)"></i>לפי Windows</button>
+        <button class="th" data-th="light"><i style="background:#f4f6fa"></i>בהירה</button>
+        <button class="th" data-th="dark"><i style="background:#0e1320"></i>כהה</button>
+        <button class="th" data-th="black"><i style="background:#000"></i>שחורה</button>
+      </div>
+      <label style="font-size:12.5px;font-weight:600;color:var(--muted)">צבע מוביל</label>
+      <div class="swatches" id="swatches">
+        <button class="sw" data-ac="blue" title="כחול" style="background:linear-gradient(135deg,#2563eb,#4f46e5)"></button>
+        <button class="sw" data-ac="green" title="ירוק" style="background:linear-gradient(135deg,#0f9f59,#0d9488)"></button>
+        <button class="sw" data-ac="purple" title="סגול" style="background:linear-gradient(135deg,#7c3aed,#c026d3)"></button>
+        <button class="sw" data-ac="orange" title="כתום" style="background:linear-gradient(135deg,#ea580c,#e11d48)"></button>
+        <button class="sw" data-ac="teal" title="טורקיז" style="background:linear-gradient(135deg,#0891b2,#0d9488)"></button>
+        <button class="sw" data-ac="pink" title="ורוד" style="background:linear-gradient(135deg,#db2777,#9333ea)"></button>
+      </div>
+      <input type="hidden" id="s_theme"><input type="hidden" id="s_accent">
+    </div>
+
+    <div class="card">
       <h3><span data-icon="bell"></span>צלצול ומוזיקה</h3>
       <p class="sub">בשיחה נכנסת המחשב יכול לצלצל ולהשתיק מוזיקה, סרטונים וכל צליל אחר שמתנגן, ולהחזיר אותם כשהשיחה נגמרת. בשיחה ממתינה יישמע רק צפצוף קצר.</p>
       <label class="switch">צלצול במחשב בשיחה נכנסת<span class="tg"><input type="checkbox" id="s_ring_enable"><span></span></span></label>
       <div class="rowline" style="margin:6px 0 10px"><span class="lbl">עוצמה</span><input type="range" min="5" max="100" step="5" id="s_ring_volume"><span id="volLbl" class="lbl" style="min-width:36px">70%</span></div>
+      <div class="field"><label>צליל</label><select id="s_ring_style"></select></div>
       <div class="btns" style="margin-bottom:6px">
         <button class="btn sm" onclick="testRing()"><span data-icon="bell" class="ic-inline"></span> השמע</button>
         <button class="btn sm" onclick="pickRing()">בחר צליל (WAV)</button>
@@ -364,9 +448,6 @@
       <div class="grid2">
         <div class="field"><label>מקש קיצור</label><input id="s_hotkey" class="ltr"></div>
         <div class="field"><label>קידומת קו חוץ</label><input id="s_prefix" class="ltr" placeholder="ריק"></div>
-      </div>
-      <div class="field"><label>ערכת צבעים</label>
-        <select id="s_theme"><option value="auto">לפי Windows</option><option value="light">בהירה</option><option value="dark">כהה</option></select>
       </div>
       <label class="switch"><div>הצעת חיוג כשמעתיקים מספר<small>מעקב אחרי הלוח</small></div><span class="tg"><input type="checkbox" id="s_clipboard_watch"><span></span></span></label>
       <label class="switch">אישור לפני חיוג ממקש הקיצור<span class="tg"><input type="checkbox" id="s_confirm"><span></span></span></label>
@@ -445,6 +526,7 @@ const $ = id => document.getElementById(id);
 
 /* ---------- ניווט ---------- */
 function go(tab) {
+  if (typeof closeCard === 'function') closeCard();
   if (tab === 'dtmf') { go('dial'); setDtmf(true); return; }
   if (tab.startsWith('new:')) { go('contacts'); editContact(null, tab.slice(4)); return; }
   document.querySelectorAll('.page').forEach(p => p.classList.toggle('active', p.id === 'tab-' + tab));
@@ -465,7 +547,7 @@ function note(id, kind, html) { const n = $(id); n.className = 'note show ' + ki
 /* ---------- מצב ---------- */
 async function loadState() {
   S = await api.get_state();
-  applyTheme(S.cfg.theme);
+  applyTheme(S.cfg.theme, S.cfg.accent);
   const st = $('status');
   st.className = 'status' + (S.connected === true ? ' on' : S.connected === false ? ' off' : '');
   st.querySelector('span').textContent = !S.cfg.phone_ip ? 'לא הוגדר' :
@@ -592,8 +674,21 @@ document.querySelectorAll('[data-cf]').forEach(b => b.onclick = () => {
 });
 $('cSearch').addEventListener('input', renderContacts);
 async function loadContacts() { contacts = await api.search_contacts(''); renderContacts(); }
+function renderFavTiles(show) {
+  const favs = contacts.filter(c => c.fav && c.phones.length).slice(0, 8);
+  const w = $('favWrap');
+  if (!show || !favs.length) { w.innerHTML = ''; return; }
+  w.innerHTML = `<div class="favhead">${svg('star')} מועדפים</div><div id="favTiles">` + favs.map(c =>
+    `<div class="tile" data-id="${c.id}" title="${esc(c.name)} · ${esc(prettyNum(c.phones[0]))}">${avatarHTML(c.name, c.phones[0])}<span>${esc(c.name)}</span></div>`).join('') + '</div>';
+  w.querySelectorAll('.tile').forEach(t => {
+    const c = contacts.find(x => x.id === t.dataset.id);
+    t.onclick = () => api.dial(c.phones[0]);
+    t.oncontextmenu = e => { e.preventDefault(); contactMenu(e, c); };
+  });
+}
 function renderContacts() {
   const q = $('cSearch').value.trim().toLowerCase(), qd = q.replace(/\D/g, '');
+  renderFavTiles(!q && cFilter === 'all');
   let list = contacts.filter(c => (cFilter !== 'fav' || c.fav) &&
     (!q || c.name.toLowerCase().includes(q) || (qd && c.phones.some(p => p.replace(/\D/g, '').includes(qd)))));
   const el = $('contactList');
@@ -615,11 +710,16 @@ function renderContacts() {
   el.querySelectorAll('.row').forEach(r => r.onclick = e => {
     if (e.target.closest('[data-call]')) { api.dial(e.target.closest('[data-call]').dataset.call); return; }
     if (e.target.closest('[data-fav]')) { api.toggle_fav(r.dataset.id); return; }
-    editContact(contacts.find(c => c.id === r.dataset.id));
+    openCard(contacts.find(c => c.id === r.dataset.id));
   });
   el.querySelectorAll('.row').forEach(r => r.oncontextmenu = e => {
     e.preventDefault();
     const c = contacts.find(x => x.id === r.dataset.id); if (!c) return;
+    contactMenu(e, c);
+  });
+}
+function contactMenu(e, c) {
+    {
     const items = [];
     c.phones.forEach((p, i) => {
       items.push({ cmd: 'dial', icon: 'phone', label: c.phones.length > 1 ? 'חייג ל-' + prettyNum(p) : 'חייג', run: () => api.dial(p) });
@@ -627,11 +727,12 @@ function renderContacts() {
     items.push({ cmd: 'edit', icon: 'keypad', label: 'ערוך לפני חיוג', run: () => editBeforeDial(c.phones[0]) });
     items.push({ cmd: 'copy', icon: 'copy', label: 'העתק מספר', run: () => copyNum(c.phones[0]) });
     items.push('-');
+    items.push({ cmd: 'card', icon: 'user', label: 'פרטים', run: () => openCard(c) });
     items.push({ cmd: 'contact', icon: 'useradd', label: 'עריכת איש קשר', run: () => editContact(c) });
     items.push({ cmd: 'fav', icon: 'star', label: c.fav ? 'הסר ממועדפים' : 'הוסף למועדפים', run: () => api.toggle_fav(c.id) });
     items.push({ cmd: 'delete', icon: 'trash', label: 'מחק', danger: true, run: async () => { if (confirm('למחוק את ' + c.name + '?')) { await api.delete_contact(c.id); loadContacts(); } } });
     showMenu(e.clientX, e.clientY, c.name, items);
-  });
+    }
 }
 function addPhoneLine(v) {
   const d = document.createElement('div'); d.className = 'phone-line';
@@ -680,21 +781,33 @@ function renderHistory() {
     el.innerHTML = `<div class="empty"><span data-icon="clock"></span><br>אין שיחות להצגה</div>`; hydrateIcons(el); return;
   }
   const labels = { in: 'נכנסת', out: 'יוצאת', missed: 'לא נענתה' }, icons = { in: 'incoming', out: 'outgoing', missed: 'missed' };
-  let html = '', day = '';
+  // קיבוץ: שיחות רצופות מאותו מספר באותו יום = שורה אחת
+  const groups = [];
   for (const h of list) {
+    const g = groups[groups.length - 1], key = h.number.replace(/\D/g, '');
+    if (g && g.key === key && dayLabel(g.items[0].ts) === dayLabel(h.ts)) g.items.push(h);
+    else groups.push({ key, items: [h] });
+  }
+  let html = '', day = '';
+  groups.forEach((g, gi) => {
+    const h = g.items[0], n = g.items.length;
     const d = dayLabel(h.ts);
     if (d !== day) { day = d; html += `<div class="group">${d}</div>`; }
-    html += `<div class="row ${h.dir}" data-n="${esc(h.number)}">${avatarHTML(h.name, h.number)}
-      <div class="t"><b>${esc(h.name || h.pretty)}</b>
-      <span><span data-icon="${icons[h.dir]}" class="dir ${h.dir} ic-inline"></span> ${labels[h.dir]}${h.name ? ' · <span class="num">' + esc(h.pretty) + '</span>' : ''}${h.duration ? ' · ' + fmtDur(h.duration) : ''}</span></div>
+    const dirIcons = g.items.slice(0, 4).map(x => `<span data-icon="${icons[x.dir]}" class="dir ${x.dir} ic-inline"></span>`).join('');
+    const missedAll = g.items.every(x => x.dir === 'missed');
+    const desc = n > 1 ? `${n} שיחות` : labels[h.dir] + (h.duration ? ' · ' + fmtDur(h.duration) : '');
+    html += `<div class="row ${missedAll ? 'missed' : h.dir}" data-n="${esc(h.number)}" data-g="${gi}">${avatarHTML(h.name, h.number)}
+      <div class="t"><b>${esc(h.name || h.pretty)}${n > 1 ? `<span class="cnt">(${n})</span>` : ''}</b>
+      <span><span class="dirs">${dirIcons}</span> ${desc}${h.name ? ' · <span class="num">' + esc(h.pretty) + '</span>' : ''}</span></div>
       <div class="meta">${timeLabel(h.ts)}</div>
       ${h.name ? '' : `<button class="btn icon ghost" data-add="${esc(h.number)}" title="שמור כאיש קשר" data-icon="useradd"></button>`}
       <button class="btn icon call" data-call="${esc(h.number)}" title="חייג" data-icon="phone"></button></div>`;
-  }
+  });
   el.innerHTML = html; hydrateIcons(el);
   el.querySelectorAll('.row').forEach(r => r.onclick = e => {
     const add = e.target.closest('[data-add]');
     if (add) { go('contacts'); editContact(null, add.dataset.add); return; }
+    if (e.target.closest('.avatar')) { openCardFor(r.dataset.n); return; }
     api.dial(r.dataset.n);
   });
   el.querySelectorAll('.row').forEach(r => r.oncontextmenu = e => {
@@ -705,12 +818,63 @@ function renderHistory() {
       { cmd: 'dial', icon: 'phone', label: 'חייג', run: () => api.dial(n) },
       { cmd: 'edit', icon: 'keypad', label: 'ערוך לפני חיוג', run: () => editBeforeDial(n) },
       { cmd: 'copy', icon: 'copy', label: 'העתק מספר', run: () => copyNum(n) },
+      { cmd: 'card', icon: 'user', label: 'פרטים והיסטוריה', run: () => openCardFor(n) },
       '-',
       known ? { cmd: 'contact', icon: 'useradd', label: 'עריכת איש קשר', run: () => { go('contacts'); editContact(known); } }
             : { cmd: 'contact', icon: 'useradd', label: 'שמור כאיש קשר', run: () => { go('contacts'); editContact(null, n); } },
     ]);
   });
 }
+
+/* ---------- כרטיס איש קשר ---------- */
+function openCardFor(num) {
+  const k = String(num).replace(/\D/g, '');
+  const c = contacts.find(x => x.phones.some(p => p.replace(/\D/g, '') === k));
+  openCard(c || { id: null, name: '', phones: [num], note: '', fav: false });
+}
+function phoneKind(p) { const d = p.replace(/\D/g, ''); return /^05/.test(d) ? 'נייד' : /^07/.test(d) ? 'מספר 07' : /^1[5-8]/.test(d) ? 'מספר שירות' : /^0[2-9]/.test(d) ? 'קווי' : ''; }
+async function openCard(c) {
+  if (!c) return;
+  const el = $('card'), known = !!c.id, title = c.name || prettyNum(c.phones[0]);
+  const hist = await api.number_history(c.phones);
+  const icons = { in: 'incoming', out: 'outgoing', missed: 'missed' }, labels = { in: 'נכנסת', out: 'יוצאת', missed: 'לא נענתה' };
+  el.innerHTML = `<div class="cv-top">
+      <button class="cv-back" title="חזרה" data-icon="backarrow"></button>
+      ${known ? `<button class="cv-star ${c.fav ? 'on' : ''}" title="מועדף" data-icon="star"></button>` : ''}
+      ${avatarHTML(c.name, c.phones[0])}
+      <h2>${esc(title)}</h2>
+      <div class="sub">${known ? esc(c.phones.length > 1 ? c.phones.length + ' מספרים' : (phoneKind(c.phones[0]) || '')) : 'לא שמור באנשי קשר'}</div>
+      <div class="cv-acts">
+        <button class="cv-act call" data-a="call" data-icon="phone"></button>
+        <button class="cv-act" data-a="edit" data-icon="keypad"></button>
+        <button class="cv-act" data-a="contact" data-icon="${known ? 'edit' : 'useradd'}"></button>
+      </div>
+      <div class="cv-lbls"><span>חייג</span><span>ערוך וחייג</span><span>${known ? 'עריכה' : 'שמירה'}</span></div>
+    </div>
+    <div class="cv-body">
+      <div class="cv-sec"><h4>מספרים</h4>${c.phones.map(p => `<div class="cv-ph">
+        <div class="t"><b>${esc(prettyNum(p))}</b><small>${phoneKind(p)}</small></div>
+        <button class="btn icon ghost" data-copy="${esc(p)}" title="העתק" data-icon="copy"></button>
+        <button class="btn icon call" data-dial="${esc(p)}" title="חייג" data-icon="phone"></button></div>`).join('')}</div>
+      ${c.note ? `<div class="cv-sec"><h4>הערה</h4><div class="cv-note">${esc(c.note)}</div></div>` : ''}
+      <div class="cv-sec"><h4>שיחות (${hist.length})</h4>${hist.length ? hist.slice(0, 30).map(h => `<div class="cv-h">
+        <span data-icon="${icons[h.dir]}" class="dir ${h.dir}"></span>
+        <div class="t">${labels[h.dir]}${h.duration ? ' · ' + fmtDur(h.duration) : ''}<br><small>${dayLabel(h.ts)} ${hhmm(new Date(h.ts * 1000))}${c.phones.length > 1 ? ' · <span class="num">' + esc(h.pretty) + '</span>' : ''}</small></div></div>`).join('')
+        : '<div class="cv-empty">אין עדיין שיחות עם המספר הזה</div>'}</div>
+    </div>`;
+  hydrateIcons(el);
+  el.querySelector('.cv-back').onclick = closeCard;
+  const st = el.querySelector('.cv-star');
+  if (st) st.onclick = async () => { await api.toggle_fav(c.id); c.fav = !c.fav; st.classList.toggle('on', c.fav); contacts = await api.search_contacts(''); };
+  el.querySelector('[data-a=call]').onclick = () => api.dial(c.phones[0]);
+  el.querySelector('[data-a=edit]').onclick = () => { closeCard(); editBeforeDial(c.phones[0]); };
+  el.querySelector('[data-a=contact]').onclick = () => { closeCard(); go('contacts'); known ? editContact(c) : editContact(null, c.phones[0]); };
+  el.querySelectorAll('[data-dial]').forEach(b => b.onclick = () => api.dial(b.dataset.dial));
+  el.querySelectorAll('[data-copy]').forEach(b => b.onclick = () => copyNum(b.dataset.copy));
+  el.classList.add('show'); el.scrollTop = 0;
+}
+function closeCard() { $('card').classList.remove('show'); }
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && $('card').classList.contains('show') && !$('ctxMenu').classList.contains('show')) closeCard(); });
 
 /* ---------- תפריט לחיצה ימנית ---------- */
 function showMenu(x, y, title, items) {
@@ -749,14 +913,19 @@ async function fillSettings(keepInputs) {
   if (!keepInputs) {
     TXT.forEach(k => $('s_' + k).value = c[k] ?? '');
     KEYN.forEach(k => $('k_' + k).value = c.keys[k] || '');
-    $('s_theme').value = c.theme || 'auto';
+    $('s_theme').value = c.theme || 'auto'; $('s_accent').value = c.accent || 'blue';
+    $('s_answer_style').value = c.answer_style || 'buttons';
+    $('s_ring_style').innerHTML = (S.ring_styles || []).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('')
+      + (c.ring_file ? '<option value="__file">קובץ שבחרתי</option>' : '');
+    $('s_ring_style').value = c.ring_file ? '__file' : (c.ring_style || 'default');
+    markLook();
     $('s_ring_volume').value = c.ring_volume ?? 70; $('volLbl').textContent = $('s_ring_volume').value + '%';
     $('s_duck_mode').value = c.duck_mode || 'mute'; $('s_duck_when').value = c.duck_when || 'ring';
   }
   CHK.forEach(k => $('s_' + k).checked = !!c[k]);
   $('s_autostart').checked = !!S.autostart;
   $('suffixField').style.opacity = $('s_strip_suffix_enable').checked ? 1 : .5;
-  $('ringName').textContent = c.ring_file ? 'צליל מותאם' : 'צלצול מובנה';
+  $('ringName').textContent = c.ring_file ? 'נבחר קובץ משלך' : '';
   $('ringReset').style.display = c.ring_file ? '' : 'none';
   $('urlList').innerHTML = Object.entries(S.event_urls).map(([e, u]) =>
     `<div class="urlrow"><span class="lbl">${S.event_labels[e]}</span><code title="${esc(u)}">${esc(u)}</code>
@@ -781,13 +950,15 @@ function collect() {
   TXT.forEach(k => d[k] = $('s_' + k).value);
   CHK.forEach(k => d[k] = $('s_' + k).checked);
   d.autostart = $('s_autostart').checked; d.theme = $('s_theme').value;
+  d.accent = $('s_accent').value; d.answer_style = $('s_answer_style').value;
+  if ($('s_ring_style').value !== '__file') d.ring_style = $('s_ring_style').value;
   d.ring_volume = +$('s_ring_volume').value; d.duck_mode = $('s_duck_mode').value; d.duck_when = $('s_duck_when').value;
   d.keys = {}; KEYN.forEach(k => d.keys[k] = $('k_' + k).value);
   return d;
 }
 async function saveSettings(withTest) {
   S = await api.save_settings(collect());
-  applyTheme(S.cfg.theme); snack('ההגדרות נשמרו'); loadState();
+  applyTheme(S.cfg.theme, S.cfg.accent); snack('ההגדרות נשמרו'); loadState();
   if (withTest) testConn();
 }
 async function testConn() {
@@ -813,6 +984,7 @@ async function testPopup() {
 $('s_strip_suffix_enable').onchange = () => $('suffixField').style.opacity = $('s_strip_suffix_enable').checked ? 1 : .5;
 $('s_ring_volume').oninput = () => $('volLbl').textContent = $('s_ring_volume').value + '%';
 async function testRing() { await api.save_settings(collect()); await api.test_ring(); }
+
 async function pickRing() {
   const r = await api.pick_ring_file();
   if (r.ok) { snack('נבחר: ' + r.name); S = await api.get_state(); fillSettings(true); }
@@ -832,7 +1004,23 @@ async function checkUpdate() {
   else note('updNote', 'ok', 'יש לך את הגרסה העדכנית.');
 }
 async function doUpdate() { note('updNote', 'info', 'מוריד ומתקין... התוכנה תיפתח מחדש.'); const r = await api.do_update(); if (!r.ok) note('updNote', 'err', esc(r.error)); }
-$('s_theme').onchange = () => applyTheme($('s_theme').value);
+function markLook() {
+  document.querySelectorAll('.th').forEach(b => b.classList.toggle('on', b.dataset.th === $('s_theme').value));
+  document.querySelectorAll('.sw').forEach(b => b.classList.toggle('on', b.dataset.ac === $('s_accent').value));
+}
+document.querySelectorAll('.th').forEach(b => b.onclick = async () => {
+  $('s_theme').value = b.dataset.th; markLook(); applyTheme($('s_theme').value, $('s_accent').value);
+  S = await api.save_settings({ theme: b.dataset.th });
+});
+document.querySelectorAll('.sw').forEach(b => b.onclick = async () => {
+  $('s_accent').value = b.dataset.ac; markLook(); applyTheme($('s_theme').value, $('s_accent').value);
+  S = await api.save_settings({ accent: b.dataset.ac });
+});
+$('s_ring_style').onchange = async () => {
+  const v = $('s_ring_style').value; if (v === '__file') return;
+  await api.reset_ring_file(); S = await api.save_settings({ ring_style: v, ring_volume: +$('s_ring_volume').value });
+  api.test_ring(); $('ringReset').style.display = 'none'; $('ringName').textContent = '';
+};
 
 /* ---------- אתחול ---------- */
 hydrateIcons(document);

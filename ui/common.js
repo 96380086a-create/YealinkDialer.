@@ -24,6 +24,8 @@ const ICONS = {
   upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M17 8l-5-5-5 5"/><path d="M12 3v12"/>',
   download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/>',
   check: '<path d="M20 6L9 17l-5-5"/>',
+  backarrow: '<path d="M19 12H5"/><path d="M12 19l-7-7 7-7"/>',
+  edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/>',
   info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/>',
   alert: '<circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/>',
   bell: '<path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/>',
@@ -69,9 +71,12 @@ function dayLabel(ts) {
   return d.getDate() + '.' + (d.getMonth() + 1) + '.' + d.getFullYear();
 }
 function timeLabel(ts) { const s = Date.now() / 1000 - ts; if (s < 60) return 'עכשיו'; if (s < 3600) return `לפני ${Math.floor(s / 60)} ד׳`; return hhmm(new Date(ts * 1000)); }
-function applyTheme(t) {
-  const dark = t === 'dark' || (t !== 'light' && window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches);
-  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+function applyTheme(t, accent) {
+  const sysDark = window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches;
+  const mode = t === 'black' ? 'black' : (t === 'dark' || (t !== 'light' && sysDark)) ? 'dark' : 'light';
+  document.documentElement.dataset.theme = mode;
+  if (accent) document.documentElement.dataset.accent = accent;
+  else if (!document.documentElement.dataset.accent) document.documentElement.dataset.accent = 'blue';
 }
 applyTheme('auto');
 

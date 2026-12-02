@@ -7,7 +7,7 @@
   --shadow-sm: 0 1px 2px rgba(16,24,40,.05), 0 1px 3px rgba(16,24,40,.06);
   color-scheme: light;
 }
-[data-theme="dark"] {
+[data-theme="dark"], [data-theme="black"] {
   --bg: #0e1320; --card: #171e2e; --card-hover: #1d2638; --ink: #e8ecf4; --muted: #a3adbf; --faint: #6b7588;
   --line: #252e42; --line-strong: #39445c; --chip: #212a3d;
   --accent: #5b8cff; --accent-2: #7c6cff; --accent-soft: #1d2a4d; --accent-ink: #b9ccff; --accent-glow: rgba(91,140,255,.3);
@@ -16,6 +16,24 @@
   --shadow-sm: 0 1px 2px rgba(0,0,0,.3);
   color-scheme: dark;
 }
+[data-theme="black"] {
+  --bg: #000000; --card: #0e0e11; --card-hover: #17171b; --line: #1e1e24; --line-strong: #2e2e36; --chip: #18181d;
+}
+/* צבע מוביל */
+:root { --accent-soft: color-mix(in srgb, var(--accent) 13%, var(--card)); --accent-ink: color-mix(in srgb, var(--accent) 72%, var(--ink));
+        --accent-glow: color-mix(in srgb, var(--accent) 38%, transparent); }
+[data-accent="blue"]   { --accent: #2563eb; --accent-2: #4f46e5; }
+[data-accent="green"]  { --accent: #0f9f59; --accent-2: #0d9488; }
+[data-accent="purple"] { --accent: #7c3aed; --accent-2: #c026d3; }
+[data-accent="orange"] { --accent: #ea580c; --accent-2: #e11d48; }
+[data-accent="teal"]   { --accent: #0891b2; --accent-2: #0d9488; }
+[data-accent="pink"]   { --accent: #db2777; --accent-2: #9333ea; }
+[data-theme="dark"][data-accent="blue"], [data-theme="black"][data-accent="blue"] { --accent: #5b8cff; --accent-2: #7c6cff; }
+[data-theme="dark"][data-accent="green"], [data-theme="black"][data-accent="green"] { --accent: #22c55e; --accent-2: #14b8a6; }
+[data-theme="dark"][data-accent="purple"], [data-theme="black"][data-accent="purple"] { --accent: #a78bfa; --accent-2: #e879f9; }
+[data-theme="dark"][data-accent="orange"], [data-theme="black"][data-accent="orange"] { --accent: #fb923c; --accent-2: #fb7185; }
+[data-theme="dark"][data-accent="teal"], [data-theme="black"][data-accent="teal"] { --accent: #22d3ee; --accent-2: #2dd4bf; }
+[data-theme="dark"][data-accent="pink"], [data-theme="black"][data-accent="pink"] { --accent: #f472b6; --accent-2: #c084fc; }
 * { box-sizing: border-box; }
 body {
   margin: 0; background: var(--bg); color: var(--ink);
