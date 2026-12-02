@@ -2665,6 +2665,28 @@ class App:
             self.main_win.evaluate_js("document.querySelector('#ctxMenu [data-cmd=edit]').click()"); time.sleep(0.8)
             ev_ = self.main_win.evaluate_js("[document.querySelector('#tab-dial').classList.contains('active'), document.getElementById('dialInput').value]")
             step("edit before dial fills dialer", ev_ and ev_[0] and ev_[1] == "0521234567", ev_)
+            import wave as _wave
+            okr = []
+            for k, _l in RING_STYLES:
+                fp = os.path.join(DATA_DIR, f"t_{k}.wav"); synth_ring(k, fp)
+                with _wave.open(fp) as wv:
+                    okr.append(wv.getnframes() > 22050)
+            step("ringtones synthesized", all(okr) and len(okr) == 8, okr)
+            self.js("go('contacts')"); time.sleep(1.2)
+            tiles = self.main_win.evaluate_js("document.querySelectorAll('#favTiles .tile').length")
+            step("favorite tiles", int(tiles or 0) >= 1, tiles)
+            self.main_win.evaluate_js("document.querySelector('#contactList .row').click()"); time.sleep(1.2)
+            cv = self.main_win.evaluate_js("document.getElementById('card').classList.contains('show') && document.querySelectorAll('#card .cv-ph').length")
+            step("contact card opens", int(cv or 0) >= 1, cv)
+            self.main_win.evaluate_js("closeCard()")
+            for i in range(3):
+                self.store.add_history("missed", "0549990001")
+            self.js("go('history')"); time.sleep(1.2)
+            grp = self.main_win.evaluate_js("[...document.querySelectorAll('#historyList .cnt')].map(e=>e.textContent).join(',')")
+            step("history grouping", "(3)" in (grp or ""), grp)
+            self.main_win.evaluate_js("applyTheme('black','purple')")
+            th = self.main_win.evaluate_js("document.documentElement.dataset.theme + '/' + document.documentElement.dataset.accent")
+            step("themes apply", th == "black/purple", th)
             se = [split_ext("03-5653030,2,1"), split_ext("035653030 שלוחה 12"), split_ext("0501234567")]
             step("extension parsing", se == [("03-5653030", ",2,1"), ("035653030", ",12"), ("0501234567", "")], se)
             res["ok"] = all(s["ok"] for s in res["steps"])
