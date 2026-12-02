@@ -43,7 +43,7 @@ except Exception as _e:  # pragma: no cover
     webview = None
     _WEBVIEW_ERR = repr(_e)
 
-APP_VERSION = "2.4.1"
+APP_VERSION = "2.5.0"
 APP_NAME = "YealinkDialer"
 APP_TITLE = "חייגן Yealink"
 REPO = "96380086a-create/YealinkDialer."
@@ -84,7 +84,9 @@ DEFAULTS = {
     "auto_update": True,
     "seen_allow_hint": False,
     "ring_enable": True,
-    "incall_popup": True,      # חלון קטן בזמן שיחה: משך + מקלדת שלוחות
+    "incall_popup": True,
+    "strip_suffix_enable": False,  # הסרת סיומת קבועה (למשל 201) ממספרים של שיחות נכנסות
+    "strip_suffix": "201",      # חלון קטן בזמן שיחה: משך + מקלדת שלוחות
     "ring_file": "",           # קובץ WAV מותאם (ריק = צלצול מובנה)
     "ring_volume": 70,
     "duck_mode": "mute",       # off / lower / mute - מוזיקה ושאר צלילים במחשב
@@ -251,6 +253,20 @@ def pretty(num):
         return f"{num[:2]}-{num[2:5]}-{num[5:]}"
     if len(num) == 10 and num.startswith("1"):
         return f"{num[0]}-{num[1:4]}-{num[4:7]}-{num[7:]}"
+    return num
+
+
+def strip_suffix(num, cfg):
+    """מסיר סיומת קבועה מסוף המספר - רק אם בלי הסיומת נשאר מספר תקין, והמספר המלא אינו תקין."""
+    if not cfg.get("strip_suffix_enable") or not num or num.startswith("*"):
+        return num
+    d = re.sub(r"\D", "", num)
+    for suf in re.split(r"[,\s]+", str(cfg.get("strip_suffix") or "")):
+        suf = re.sub(r"\D", "", suf)
+        if suf and d.endswith(suf) and len(d) > len(suf):
+            base = d[:-len(suf)]
+            if is_valid(base) and not is_valid(d):
+                return base
     return num
 
 
@@ -1289,8 +1305,10 @@ class Api:
     def get_history(self):
         st = self._app.store
         out = []
+        cfg = self._app.cfg
         for h in reversed(st.history[-500:]):
-            out.append(dict(h, name=st.name_for(h["number"]), pretty=pretty(h["number"])))
+            n = strip_suffix(h["number"], cfg) if h["dir"] in ("in", "missed") else h["number"]
+            out.append(dict(h, number=n, name=st.name_for(n), pretty=pretty(n)))
         return out
 
     def mark_history_seen(self):
@@ -1909,7 +1927,9 @@ class App:
         if src_ip == phone_ip:
             self.seen_events[ev["event"]] = time.time()
         self.refresh_ui("settings")
-        e, num = ev["event"], ev["number"]
+        e = ev["event"]
+        num = strip_suffix(ev["number"], self.cfg)
+        ev["number"] = num
         key = ev["call_id"] or num
         name = (self.store.name_for(num) or ev["display"]) if num else ev["display"]
         if ev["display"] and digits_key(ev["display"]) == digits_key(num) and digits_key(num):
@@ -2200,12 +2220,13 @@ class App:
     # ------------------------------------------------------------------ settings
     def save_settings(self, data):
         old_port = self.cfg.get("event_port")
-        for k in ("phone_ip", "username", "password", "hotkey", "prefix", "theme", "duck_mode", "duck_when"):
+        for k in ("phone_ip", "username", "password", "hotkey", "prefix", "theme", "duck_mode", "duck_when",
+                  "strip_suffix"):
             if k in data:
                 v = data[k]
                 self.cfg[k] = v if k == "password" else str(v).strip()
         for k in ("https", "clipboard_watch", "confirm", "incoming_popup", "auto_update", "ring_enable",
-                  "incall_popup"):
+                  "incall_popup", "strip_suffix_enable"):
             if k in data:
                 self.cfg[k] = bool(data[k])
         if "ring_volume" in data:
@@ -2477,6 +2498,27 @@ class App:
                  and got[1].endswith("key=STAR") and got[2].endswith("key=POUND"), (r1, got))
             step("app has dtmf methods", hasattr(self, "_send_ext") and hasattr(self, "send_dtmf")
                  and not hasattr(self.api, "_send_ext"), "")
+            c0 = dict(self.cfg, strip_suffix_enable=True, strip_suffix="201")
+            ss = [strip_suffix("0501234567201", c0), strip_suffix("035653201", c0), strip_suffix("036123456201", c0),
+                  strip_suffix("0501234567201", dict(c0, strip_suffix_enable=False))]
+            step("suffix stripping", ss == ["0501234567", "035653201", "036123456", "0501234567201"], ss)
+            self.cfg.update(strip_suffix_enable=True, strip_suffix="201")
+            g0 = lambda path: requests.get(f"http://127.0.0.1:{self.cfg.get('event_port', 47652)}/yl" + path, timeout=5)
+            g0("/incoming/SX1/sip:0521234567201@x/X"); time.sleep(3)
+            pp = self.popup_payloads.get("call", {})
+            step("incoming number shown without suffix", pp.get("number") == "0521234567", pp.get("number"))
+            g0("/terminated/SX1/sip:0521234567201@x/X"); time.sleep(1.5)
+            hh = self.api.get_history()
+            step("history without suffix", bool(hh) and hh[0]["number"] == "0521234567", hh[:1])
+            self.cfg.update(strip_suffix_enable=False)
+            self.js("go('history')"); time.sleep(1.2)
+            cm = self.main_win.evaluate_js("(function(){var r=document.querySelector('#historyList .row');"
+                                           "r.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,clientX:200,clientY:200}));"
+                                           "var m=document.getElementById('ctxMenu');return m&&m.classList.contains('show')?m.querySelectorAll('.mi').length:0})()")
+            step("history right-click menu", int(cm or 0) >= 4, cm)
+            self.main_win.evaluate_js("document.querySelector('#ctxMenu [data-cmd=edit]').click()"); time.sleep(0.8)
+            ev_ = self.main_win.evaluate_js("[document.querySelector('#tab-dial').classList.contains('active'), document.getElementById('dialInput').value]")
+            step("edit before dial fills dialer", ev_ and ev_[0] and ev_[1] == "0521234567", ev_)
             se = [split_ext("03-5653030,2,1"), split_ext("035653030 שלוחה 12"), split_ext("0501234567")]
             step("extension parsing", se == [("03-5653030", ",2,1"), ("035653030", ",12"), ("0501234567", "")], se)
             res["ok"] = all(s["ok"] for s in res["steps"])

@@ -213,6 +213,18 @@
   .phone-line { display: flex; gap: 6px; margin-bottom: 6px; }
   .phone-line input { direction: ltr; text-align: right; }
 
+  /* ---------- תפריט לחיצה ימנית ---------- */
+  #ctxMenu { position: fixed; z-index: 70; min-width: 196px; background: var(--card); border-radius: 12px; padding: 5px;
+    box-shadow: 0 10px 30px rgba(15,23,42,.22), 0 0 0 1px var(--line); display: none; }
+  #ctxMenu.show { display: block; animation: fade .1s; }
+  #ctxMenu .hd { font-size: 12px; color: var(--muted); padding: 6px 10px 4px; direction: ltr; text-align: right; }
+  #ctxMenu .mi { display: flex; align-items: center; gap: 9px; width: 100%; border: 0; background: transparent; color: var(--ink);
+    font: inherit; font-size: 13.5px; padding: 8px 10px; border-radius: 8px; cursor: pointer; text-align: right; }
+  #ctxMenu .mi:hover { background: var(--chip); }
+  #ctxMenu .mi svg { width: 16px; height: 16px; color: var(--muted); flex: none; }
+  #ctxMenu .mi.danger, #ctxMenu .mi.danger svg { color: var(--red); }
+  #ctxMenu .sep { height: 1px; background: var(--line); margin: 4px 6px; }
+
   /* ---------- הודעה פנימית ---------- */
   #snack { position: fixed; bottom: 84px; left: 50%; transform: translateX(-50%) translateY(20px); background: var(--ink); color: var(--bg);
     padding: 10px 16px; border-radius: 12px; font-size: 13.5px; opacity: 0; pointer-events: none; transition: .2s; z-index: 60; max-width: 85%; text-align: center; }
@@ -314,6 +326,8 @@
       <p class="sub">כדי שהמחשב יקפיץ חלון כשמתקשרים, הטלפון צריך לדעת לאן לדווח. לחץ "הגדר בטלפון" והתוכנה תגדיר אותו אוטומטית. בפעם הראשונה Windows עשוי לשאול על חומת אש: לחץ "אפשר גישה".</p>
       <label class="switch">חלון קופץ בשיחה נכנסת<span class="tg"><input type="checkbox" id="s_incoming_popup"><span></span></span></label>
       <label class="switch"><div>חלון קטן בזמן שיחה<small>משך השיחה, מקלדת שלוחות והשתקה, בפינת המסך</small></div><span class="tg"><input type="checkbox" id="s_incall_popup"><span></span></span></label>
+      <label class="switch"><div>הסרת סיומת ממספרים נכנסים<small>למשל: <span class="num">0501234567201</span> יוצג ויחויג כ<span class="num">0501234567</span></small></div><span class="tg"><input type="checkbox" id="s_strip_suffix_enable"><span></span></span></label>
+      <div class="field" id="suffixField"><label>הסיומת להסרה (כמה סיומות: מופרדות בפסיק)</label><input id="s_strip_suffix" class="ltr" placeholder="201"></div>
       <div class="btns"><button class="btn primary" onclick="setupEvents()">הגדר בטלפון אוטומטית</button>
         <button class="btn" onclick="testPopup()">בדיקת חלון</button></div>
       <div class="note" id="evNote"></div>
@@ -421,6 +435,7 @@
   </div>
 </div>
 <div id="snack"></div>
+<div id="ctxMenu"></div>
 
 <script src="common.js"></script>
 <script>
@@ -602,6 +617,21 @@ function renderContacts() {
     if (e.target.closest('[data-fav]')) { api.toggle_fav(r.dataset.id); return; }
     editContact(contacts.find(c => c.id === r.dataset.id));
   });
+  el.querySelectorAll('.row').forEach(r => r.oncontextmenu = e => {
+    e.preventDefault();
+    const c = contacts.find(x => x.id === r.dataset.id); if (!c) return;
+    const items = [];
+    c.phones.forEach((p, i) => {
+      items.push({ cmd: 'dial', icon: 'phone', label: c.phones.length > 1 ? 'חייג ל-' + prettyNum(p) : 'חייג', run: () => api.dial(p) });
+    });
+    items.push({ cmd: 'edit', icon: 'keypad', label: 'ערוך לפני חיוג', run: () => editBeforeDial(c.phones[0]) });
+    items.push({ cmd: 'copy', icon: 'copy', label: 'העתק מספר', run: () => copyNum(c.phones[0]) });
+    items.push('-');
+    items.push({ cmd: 'contact', icon: 'useradd', label: 'עריכת איש קשר', run: () => editContact(c) });
+    items.push({ cmd: 'fav', icon: 'star', label: c.fav ? 'הסר ממועדפים' : 'הוסף למועדפים', run: () => api.toggle_fav(c.id) });
+    items.push({ cmd: 'delete', icon: 'trash', label: 'מחק', danger: true, run: async () => { if (confirm('למחוק את ' + c.name + '?')) { await api.delete_contact(c.id); loadContacts(); } } });
+    showMenu(e.clientX, e.clientY, c.name, items);
+  });
 }
 function addPhoneLine(v) {
   const d = document.createElement('div'); d.className = 'phone-line';
@@ -667,12 +697,51 @@ function renderHistory() {
     if (add) { go('contacts'); editContact(null, add.dataset.add); return; }
     api.dial(r.dataset.n);
   });
+  el.querySelectorAll('.row').forEach(r => r.oncontextmenu = e => {
+    e.preventDefault();
+    const n = r.dataset.n;
+    const known = contacts.find(c => c.phones.some(p => p.replace(/\D/g, '') === n.replace(/\D/g, '')));
+    showMenu(e.clientX, e.clientY, prettyNum(n), [
+      { cmd: 'dial', icon: 'phone', label: 'חייג', run: () => api.dial(n) },
+      { cmd: 'edit', icon: 'keypad', label: 'ערוך לפני חיוג', run: () => editBeforeDial(n) },
+      { cmd: 'copy', icon: 'copy', label: 'העתק מספר', run: () => copyNum(n) },
+      '-',
+      known ? { cmd: 'contact', icon: 'useradd', label: 'עריכת איש קשר', run: () => { go('contacts'); editContact(known); } }
+            : { cmd: 'contact', icon: 'useradd', label: 'שמור כאיש קשר', run: () => { go('contacts'); editContact(null, n); } },
+    ]);
+  });
 }
+
+/* ---------- תפריט לחיצה ימנית ---------- */
+function showMenu(x, y, title, items) {
+  const m = $('ctxMenu');
+  m.innerHTML = (title ? `<div class="hd">${esc(title)}</div>` : '') + items.map((it, i) => it === '-' ? '<div class="sep"></div>' :
+    `<button class="mi ${it.danger ? 'danger' : ''}" data-i="${i}" data-cmd="${it.cmd}">${svg(it.icon)}<span>${esc(it.label)}</span></button>`).join('');
+  m.querySelectorAll('.mi').forEach(b => b.onclick = () => { hideMenu(); items[+b.dataset.i].run(); });
+  m.classList.add('show');
+  const w = m.offsetWidth, h = m.offsetHeight;
+  m.style.left = Math.max(6, Math.min(x - w, innerWidth - w - 6)) + 'px';
+  m.style.top = Math.max(6, Math.min(y, innerHeight - h - 6)) + 'px';
+}
+function hideMenu() { $('ctxMenu').classList.remove('show'); }
+document.addEventListener('click', e => { if (!e.target.closest('#ctxMenu')) hideMenu(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') hideMenu(); });
+window.addEventListener('blur', hideMenu);
+document.querySelector('main').addEventListener('scroll', hideMenu, true);
+document.addEventListener('contextmenu', e => { if (!e.target.closest('input, textarea')) e.preventDefault(); });
+
+function editBeforeDial(num) {
+  go('dial'); if (dtmf) setDtmf(false);
+  const i = $('dialInput'); i.value = num; onDialInput();
+  setTimeout(() => { i.focus(); i.setSelectionRange(i.value.length, i.value.length); }, 60);
+  snack('ערכו את המספר ולחצו Enter לחיוג');
+}
+function copyNum(n) { api.copy_text(n); snack('המספר הועתק'); }
 async function clearHistory() { if (confirm('לנקות את כל היסטוריית השיחות?')) { await api.clear_history(); loadHistory(); setBadge(0); } }
 
 /* ---------- הגדרות ---------- */
-const TXT = ['phone_ip', 'username', 'password', 'hotkey', 'prefix', 'event_port'];
-const CHK = ['https', 'clipboard_watch', 'confirm', 'incoming_popup', 'auto_update', 'ring_enable', 'incall_popup'];
+const TXT = ['phone_ip', 'username', 'password', 'hotkey', 'prefix', 'event_port', 'strip_suffix'];
+const CHK = ['https', 'clipboard_watch', 'confirm', 'incoming_popup', 'auto_update', 'ring_enable', 'incall_popup', 'strip_suffix_enable'];
 const KEYN = ['hangup', 'answer', 'reject', 'mute', 'hold', 'star', 'pound', 'swap'];
 async function fillSettings(keepInputs) {
   if (!S) await loadState();
@@ -686,6 +755,7 @@ async function fillSettings(keepInputs) {
   }
   CHK.forEach(k => $('s_' + k).checked = !!c[k]);
   $('s_autostart').checked = !!S.autostart;
+  $('suffixField').style.opacity = $('s_strip_suffix_enable').checked ? 1 : .5;
   $('ringName').textContent = c.ring_file ? 'צליל מותאם' : 'צלצול מובנה';
   $('ringReset').style.display = c.ring_file ? '' : 'none';
   $('urlList').innerHTML = Object.entries(S.event_urls).map(([e, u]) =>
@@ -740,6 +810,7 @@ async function testPopup() {
   if (r.ok) note('evNote', 'ok', '✓ התוכנה תקינה. אם החלון קפץ אבל בשיחה אמיתית לא, הבעיה בהגדרת הטלפון או בחומת האש.');
   else note('evNote', 'err', '✕ ' + esc(r.error));
 }
+$('s_strip_suffix_enable').onchange = () => $('suffixField').style.opacity = $('s_strip_suffix_enable').checked ? 1 : .5;
 $('s_ring_volume').oninput = () => $('volLbl').textContent = $('s_ring_volume').value + '%';
 async function testRing() { await api.save_settings(collect()); await api.test_ring(); }
 async function pickRing() {
