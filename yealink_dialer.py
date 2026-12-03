@@ -2710,7 +2710,7 @@ class App:
             step("history right-click menu", int(cm or 0) >= 4, cm)
             self.main_win.evaluate_js("document.querySelector('#ctxMenu [data-cmd=edit]').click()"); time.sleep(0.8)
             ev_ = self.main_win.evaluate_js("[document.querySelector('#tab-dial').classList.contains('active'), document.getElementById('dialInput').value]")
-            step("edit before dial fills dialer", ev_ and ev_[0] and ev_[1] == "0521234567", ev_)
+            step("edit before dial fills dialer", ev_ and ev_[0] and ev_[1] == self.api.get_history()[0]["number"], ev_)
             import wave as _wave
             okr = []
             for k, _l in RING_STYLES:
