@@ -2985,6 +2985,15 @@ class App:
             self.main_win.evaluate_js("applyTheme('black','purple')")
             th = self.main_win.evaluate_js("document.documentElement.dataset.theme + '/' + document.documentElement.dataset.accent")
             step("themes apply", th == "black/purple", th)
+            tp = os.path.join(DATA_DIR, "t_template.xlsx")
+            write_contacts_xlsx(tp, [], ["כללי"], example=True)
+            rr = read_contacts_file(tp)
+            r_imp = self.api.import_contacts_path(tp, None)
+            gnames = [g["name"] for g in self.api.get_groups()]
+            step("excel template import with groups", len(rr) == 2 and r_imp.get("ok") and "מחזור 9" in gnames, (len(rr), r_imp, gnames))
+            self.js("go('contacts')"); time.sleep(1.5)
+            gch = self.main_win.evaluate_js("[...document.querySelectorAll('#gchips .chip-btn')].map(b=>b.dataset.cf).join('|')")
+            step("group filter chips", "g:מחזור 9" in (gch or ""), gch)
             se = [split_ext("03-5653030,2,1"), split_ext("035653030 שלוחה 12"), split_ext("0501234567")]
             step("extension parsing", se == [("03-5653030", ",2,1"), ("035653030", ",12"), ("0501234567", "")], se)
             res["ok"] = all(s["ok"] for s in res["steps"])
