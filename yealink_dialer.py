@@ -43,7 +43,7 @@ except Exception as _e:  # pragma: no cover
     webview = None
     _WEBVIEW_ERR = repr(_e)
 
-APP_VERSION = "2.6.1"
+APP_VERSION = "2.6.2"
 APP_NAME = "YealinkDialer"
 APP_TITLE = "חייגן Yealink"
 REPO = "96380086a-create/YealinkDialer."
@@ -1534,8 +1534,8 @@ class App:
         icon = os.path.join(UI_DIR, "icon.ico")
         if not os.path.exists(icon):
             icon = None
-        kwargs = {"func": self.boot, "private_mode": False,
-                  "storage_path": os.path.join(DATA_DIR, "webview")}
+        # private_mode: בלי מטמון בדיסק, כדי שאחרי עדכון לא ייטענו קבצי מסך ישנים
+        kwargs = {"func": self.boot, "private_mode": True}
         if icon:
             kwargs["icon"] = icon
         log.info("starting webview %s", kwargs)
