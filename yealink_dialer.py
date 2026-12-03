@@ -43,7 +43,7 @@ except Exception as _e:  # pragma: no cover
     webview = None
     _WEBVIEW_ERR = repr(_e)
 
-APP_VERSION = "2.6.4"
+APP_VERSION = "2.7.0"
 APP_NAME = "YealinkDialer"
 APP_TITLE = "חייגן Yealink"
 REPO = "96380086a-create/YealinkDialer."
@@ -86,7 +86,9 @@ DEFAULTS = {
     "ring_enable": True,
     "incall_popup": True,
     "strip_suffix_enable": True,   # הסרת סיומת קבועה (201) מכל מספר, בכל מקום
-    "strip_suffix": "201",      # חלון קטן בזמן שיחה: משך + מקלדת שלוחות
+    "strip_suffix": "201",
+    # קבוצות אנשי קשר: שם, צבע, והאם להציג את שם הקבוצה בחלון שיחה נכנסת
+    "groups": [{"name": "כללי", "color": "#64748b", "show_incoming": False}],      # חלון קטן בזמן שיחה: משך + מקלדת שלוחות
     "ring_file": "",           # קובץ WAV מותאם (ריק = צלצול מובנה)
     "ring_volume": 70,
     "ring_style": "default",
@@ -331,6 +333,8 @@ class Store:
     def __init__(self):
         self.lock = threading.RLock()
         self.contacts = _read_json(CONTACTS_PATH, [])
+        for c in self.contacts:
+            c.setdefault("group", "כללי")
         self.history = _read_json(HISTORY_PATH, [])
 
     # ---- contacts
@@ -351,7 +355,8 @@ class Store:
             item = {"id": c.get("id") or uuid.uuid4().hex[:10],
                     "name": (c.get("name") or "").strip() or (pretty(phones[0]) if phones else "ללא שם"),
                     "phones": phones, "fav": bool(c.get("fav")),
-                    "note": (c.get("note") or "").strip()}
+                    "note": (c.get("note") or "").strip(),
+                    "group": (c.get("group") or "").strip() or DEFAULT_GROUP}
             for i, old in enumerate(self.contacts):
                 if old["id"] == item["id"]:
                     self.contacts[i] = item
@@ -398,9 +403,16 @@ class Store:
         with self.lock:
             return [c for c in self.contacts if c.get("fav") and c["phones"]]
 
-    def import_rows(self, rows):
+    @staticmethod
+    def rows_have_group(rows):
+        for r in rows[:1]:
+            return any(str(k).strip().lower() in GROUP_HEADERS for k in r.keys() if k)
+        return False
+
+    def import_rows(self, rows, default_group=None):
         """rows: list of dict (header->value). מחזיר כמה נוספו."""
         added = 0
+        self.last_import_groups = set()
         for r in rows:
             low = {str(k).strip().lower(): ("" if v is None else str(v)).strip() for k, v in r.items() if k}
             name = ""
@@ -420,7 +432,9 @@ class Store:
                         if n and len(re.sub(r"\D", "", n)) >= 3 and n not in phones:
                             phones.append(n)
             if not phones:
-                for v in low.values():
+                for k, v in low.items():
+                    if k in GROUP_HEADERS or k in ("הערה", "note", "notes"):
+                        continue
                     nums = extract_numbers(v)
                     for n in nums:
                         if n not in phones:
@@ -432,6 +446,16 @@ class Store:
                     if v and not re.search(r"\d{3}", v):
                         name = v
                         break
+            group = ""
+            for k in GROUP_HEADERS:
+                if low.get(k):
+                    group = low[k].strip()
+                    break
+            group = group or default_group or ""
+            fav = (low.get("מועדף") or low.get("favorite") or "").strip().lower() in ("כן", "yes", "1", "true", "v", "x", "✓")
+            note = low.get("הערה") or low.get("note") or low.get("notes") or ""
+            if group:
+                self.last_import_groups.add(group)
             existing = None
             for p in phones:
                 existing = self.find_by_number(p)
@@ -439,9 +463,16 @@ class Store:
                     break
             if existing:
                 merged = existing["phones"] + [p for p in phones if p not in existing["phones"]]
-                self.upsert_contact(dict(existing, phones=merged))
+                upd = dict(existing, phones=merged)
+                if group:
+                    upd["group"] = group
+                if fav:
+                    upd["fav"] = True
+                if note and not existing.get("note"):
+                    upd["note"] = note
+                self.upsert_contact(upd)
             else:
-                self.upsert_contact({"name": name, "phones": phones})
+                self.upsert_contact({"name": name, "phones": phones, "group": group, "fav": fav, "note": note})
                 added += 1
         return added
 
@@ -487,12 +518,115 @@ class Store:
             self.save_history()
 
 
+DEFAULT_GROUP = "כללי"
+GROUP_COLORS = ["#2563eb", "#16a34a", "#9333ea", "#ea580c", "#0891b2", "#db2777", "#ca8a04", "#4f46e5", "#0d9488", "#dc2626"]
+GROUP_HEADERS = ("קבוצה", "group", "category", "קטגוריה", "מחזור")
+
+
+def ensure_groups(cfg, names):
+    """מוסיף לקבוצות בהגדרות כל שם קבוצה שעוד לא קיים. מחזיר True אם נוסף משהו."""
+    groups = cfg.setdefault("groups", [])
+    have = {g["name"] for g in groups}
+    if DEFAULT_GROUP not in have:
+        groups.insert(0, {"name": DEFAULT_GROUP, "color": "#64748b", "show_incoming": False})
+        have.add(DEFAULT_GROUP)
+    added = False
+    for n in names:
+        n = (n or "").strip()
+        if n and n not in have:
+            groups.append({"name": n, "color": GROUP_COLORS[(len(groups) - 1) % len(GROUP_COLORS)], "show_incoming": False})
+            have.add(n)
+            added = True
+    return added
+
+
+TEMPLATE_COLS = ["שם", "טלפון", "טלפון 2", "טלפון 3", "קבוצה", "מועדף", "הערה"]
+
+
+def write_contacts_xlsx(path, contacts, group_names, example=False):
+    """קובץ Excel בתבנית החייגן: גיליון אנשי קשר (עם רשימה נפתחת לקבוצה), גיליון קבוצות, גיליון הוראות."""
+    import openpyxl
+    from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+    from openpyxl.worksheet.datavalidation import DataValidation
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "אנשי קשר"
+    ws.sheet_view.rightToLeft = True
+    head_font = Font(name="Arial", bold=True, color="FFFFFF", size=11)
+    head_fill = PatternFill("solid", fgColor="1E40AF")
+    body_font = Font(name="Arial", size=11)
+    thin = Side(style="thin", color="D5DBE6")
+    ws.append(TEMPLATE_COLS)
+    for c in ws[1]:
+        c.font, c.fill = head_font, head_fill
+        c.alignment = Alignment(horizontal="center", vertical="center")
+    ws.row_dimensions[1].height = 22
+    rows = []
+    for c in contacts:
+        ph = (list(c.get("phones") or []) + ["", "", ""])[:3]
+        rows.append([c.get("name", "")] + ph + [c.get("group") or DEFAULT_GROUP, "כן" if c.get("fav") else "", c.get("note", "")])
+    if example:
+        rows = [["ישראל ישראלי", "050-1234567", "03-6123456", "", "מחזור 9", "כן", "דוגמה: אפשר למחוק את השורה"],
+                ["משה כהן", "052-7654321", "", "", "כללי", "", ""]]
+    for r in rows:
+        ws.append(r)
+    widths = [24, 16, 16, 16, 16, 9, 34]
+    for i, w in enumerate(widths):
+        ws.column_dimensions[openpyxl.utils.get_column_letter(i + 1)].width = w
+    last = max(len(rows) + 1, 1000)
+    for row in ws.iter_rows(min_row=2, max_row=len(rows) + 1):
+        for c in row:
+            c.font = body_font
+            c.border = Border(bottom=thin)
+    for col in "BCD":   # מספרים כטקסט, שאפס בהתחלה לא ייעלם
+        for r in range(2, last + 1):
+            ws[f"{col}{r}"].number_format = "@"
+    ws.freeze_panes = "A2"
+    # גיליון קבוצות + רשימה נפתחת
+    gs = wb.create_sheet("קבוצות")
+    gs.sheet_view.rightToLeft = True
+    gs.append(["קבוצות (אפשר להוסיף שורות)"])
+    gs["A1"].font, gs["A1"].fill = head_font, head_fill
+    gs.column_dimensions["A"].width = 30
+    names = list(dict.fromkeys([DEFAULT_GROUP] + list(group_names) + (["מחזור 9", "מחזור 10"] if example else [])))
+    for n in names:
+        gs.append([n])
+    for r in gs.iter_rows(min_row=2):
+        r[0].font = body_font
+    dv = DataValidation(type="list", formula1="='קבוצות'!$A$2:$A$200", allow_blank=True, showErrorMessage=False)
+    dv.add(f"E2:E{last}")
+    ws.add_data_validation(dv)
+    dv2 = DataValidation(type="list", formula1='"כן"', allow_blank=True, showErrorMessage=False)
+    dv2.add(f"F2:F{last}")
+    ws.add_data_validation(dv2)
+    # הוראות
+    hs = wb.create_sheet("הוראות")
+    hs.sheet_view.rightToLeft = True
+    hs.column_dimensions["A"].width = 95
+    lines = [
+        ("איך ממלאים את הקובץ", True),
+        ("1. כל שורה בגיליון \"אנשי קשר\" היא איש קשר אחד. חובה: שם וטלפון.", False),
+        ("2. טלפון 2 וטלפון 3: לא חובה. אפשר לכתוב עם מקפים או בלי (050-1234567 או 0501234567).", False),
+        ("3. קבוצה: בוחרים מהרשימה הנפתחת. שורה בלי קבוצה תשויך לקבוצה \"כללי\".", False),
+        ("4. כדי להוסיף קבוצה חדשה, מוסיפים שורה בגיליון \"קבוצות\". היא תופיע ברשימה הנפתחת.", False),
+        ("5. מועדף: כותבים \"כן\" כדי שאיש הקשר יופיע במועדפים.", False),
+        ("6. שלוחה מוכנה: אפשר לכתוב אחרי המספר פסיק ושלוחה, למשל 03-5653030,2", False),
+        ("7. בחייגן: אנשי קשר > ייבוא, ובוחרים את הקובץ. מספר שכבר קיים יתעדכן ולא ישוכפל.", False),
+        ("שורות הדוגמה בגיליון \"אנשי קשר\" אפשר למחוק או לדרוס.", False),
+    ]
+    for t, b in lines:
+        hs.append([t])
+        hs.cell(hs.max_row, 1).font = Font(name="Arial", size=13 if b else 11, bold=b)
+    wb.active = 0
+    wb.save(path)
+
+
 def read_contacts_file(path):
     rows = []
     if path.lower().endswith((".xlsx", ".xlsm")):
         import openpyxl
         wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
-        ws = wb.active
+        ws = wb["אנשי קשר"] if "אנשי קשר" in wb.sheetnames else wb.worksheets[0]
         it = ws.iter_rows(values_only=True)
         header = [str(h or "").strip() for h in next(it, [])]
         has_header = any(re.search(r"[A-Za-zא-ת]", h) and not re.search(r"\d{5}", h) for h in header)
@@ -500,6 +634,8 @@ def read_contacts_file(path):
             rows.append({f"col{i}": v for i, v in enumerate(header)})
             header = [f"col{i}" for i in range(len(header))]
         for row in it:
+            if not any(v not in (None, "") and str(v).strip() for v in row):
+                continue   # שורה ריקה
             rows.append({header[i] if i < len(header) else f"col{i}": v for i, v in enumerate(row)})
         return rows
     if path.lower().endswith(".vcf"):
@@ -1422,43 +1558,141 @@ class Api:
         self._app.contacts_changed()
         return True
 
-    def import_contacts(self):
+    def _pick_file(self, save=False, name="", types=()):
         win = self._app.main_win
-        types = ("קבצי אנשי קשר (*.xlsx;*.csv;*.vcf)", "כל הקבצים (*.*)")
         try:
-            res = win.create_file_dialog(webview.FileDialog.OPEN, file_types=types)
+            kind = webview.FileDialog.SAVE if save else webview.FileDialog.OPEN
+            res = win.create_file_dialog(kind, save_filename=name, file_types=types) if save else \
+                win.create_file_dialog(kind, file_types=types)
         except Exception:
-            res = win.create_file_dialog(webview.OPEN_DIALOG, file_types=types)
+            kind = webview.SAVE_DIALOG if save else webview.OPEN_DIALOG
+            res = win.create_file_dialog(kind, save_filename=name) if save else win.create_file_dialog(kind)
         if not res:
+            return None
+        return res[0] if isinstance(res, (list, tuple)) else res
+
+    def import_contacts(self):
+        path = self._pick_file(types=("קבצי אנשי קשר (*.xlsx;*.csv;*.vcf)", "כל הקבצים (*.*)"))
+        if not path:
             return {"ok": False, "cancel": True}
-        path = res[0] if isinstance(res, (list, tuple)) else res
         try:
             rows = read_contacts_file(path)
-            n = self._app.store.import_rows(rows)
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+        if not Store.rows_have_group(rows):
+            # אין עמודת קבוצה: שואלים לאיזו קבוצה לשייך את כל הקובץ
+            return {"ok": False, "need_group": True, "path": path, "count": len(rows)}
+        return self.import_contacts_path(path, None)
+
+    def import_contacts_path(self, path, group=None):
+        try:
+            rows = read_contacts_file(path)
+            st = self._app.store
+            n = st.import_rows(rows, default_group=(group or "").strip() or None)
+            if ensure_groups(self._app.cfg, st.last_import_groups):
+                save_config(self._app.cfg)
             self._app.contacts_changed()
-            return {"ok": True, "added": n, "total": len(self._app.store.contacts)}
+            return {"ok": True, "added": n, "total": len(st.contacts)}
         except Exception as e:
             return {"ok": False, "error": str(e)}
 
     def export_contacts(self):
-        win = self._app.main_win
-        try:
-            res = win.create_file_dialog(webview.FileDialog.SAVE, save_filename="אנשי קשר.csv",
-                                         file_types=("CSV (*.csv)",))
-        except Exception:
-            res = win.create_file_dialog(webview.SAVE_DIALOG, save_filename="contacts.csv")
-        if not res:
+        path = self._pick_file(save=True, name="אנשי קשר.xlsx", types=("Excel (*.xlsx)",))
+        if not path:
             return {"ok": False, "cancel": True}
-        path = res[0] if isinstance(res, (list, tuple)) else res
-        if not path.lower().endswith(".csv"):
-            path += ".csv"
-        with open(path, "w", encoding="utf-8-sig", newline="") as f:
-            w = csv.writer(f)
-            w.writerow(["שם", "טלפון", "טלפון 2", "טלפון 3", "מועדף", "הערה"])
-            for c in self._app.store.contacts:
-                ph = (c["phones"] + ["", "", ""])[:3]
-                w.writerow([c["name"]] + ph + ["כן" if c.get("fav") else "", c.get("note", "")])
-        return {"ok": True, "path": path}
+        if not path.lower().endswith(".xlsx"):
+            path += ".xlsx"
+        try:
+            write_contacts_xlsx(path, self._app.store.contacts, [g["name"] for g in self._app.cfg.get("groups", [])])
+            return {"ok": True, "path": path}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    def save_template(self):
+        path = self._pick_file(save=True, name="תבנית אנשי קשר.xlsx", types=("Excel (*.xlsx)",))
+        if not path:
+            return {"ok": False, "cancel": True}
+        if not path.lower().endswith(".xlsx"):
+            path += ".xlsx"
+        try:
+            write_contacts_xlsx(path, [], [g["name"] for g in self._app.cfg.get("groups", [])], example=True)
+            return {"ok": True, "path": path}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    # ---- קבוצות
+    def get_groups(self):
+        cfg = self._app.cfg
+        ensure_groups(cfg, [c.get("group") for c in self._app.store.contacts])
+        counts = {}
+        for c in self._app.store.contacts:
+            g = c.get("group") or DEFAULT_GROUP
+            counts[g] = counts.get(g, 0) + 1
+        return [dict(g, count=counts.get(g["name"], 0)) for g in cfg["groups"]]
+
+    def add_group(self, name):
+        name = (name or "").strip()
+        if not name:
+            return {"ok": False, "error": "יש להזין שם"}
+        if any(g["name"] == name for g in self._app.cfg.get("groups", [])):
+            return {"ok": False, "error": "כבר יש קבוצה בשם הזה"}
+        ensure_groups(self._app.cfg, [name])
+        save_config(self._app.cfg)
+        self._app.contacts_changed()
+        return {"ok": True}
+
+    def update_group(self, old, changes):
+        cfg = self._app.cfg
+        g = next((x for x in cfg.get("groups", []) if x["name"] == old), None)
+        if not g:
+            return {"ok": False, "error": "הקבוצה לא נמצאה"}
+        new = (changes.get("name") or old).strip()
+        if new != old:
+            if old == DEFAULT_GROUP:
+                return {"ok": False, "error": "אי אפשר לשנות את שם הקבוצה כללי"}
+            if any(x["name"] == new for x in cfg["groups"]):
+                return {"ok": False, "error": "כבר יש קבוצה בשם הזה"}
+            g["name"] = new
+            st = self._app.store
+            with st.lock:
+                for c in st.contacts:
+                    if c.get("group") == old:
+                        c["group"] = new
+                st.save_contacts()
+        if "color" in changes:
+            g["color"] = changes["color"]
+        if "show_incoming" in changes:
+            g["show_incoming"] = bool(changes["show_incoming"])
+        save_config(cfg)
+        self._app.contacts_changed()
+        return {"ok": True}
+
+    def delete_group(self, name):
+        if name == DEFAULT_GROUP:
+            return {"ok": False, "error": "אי אפשר למחוק את הקבוצה כללי"}
+        cfg = self._app.cfg
+        cfg["groups"] = [g for g in cfg.get("groups", []) if g["name"] != name]
+        st = self._app.store
+        moved = 0
+        with st.lock:
+            for c in st.contacts:
+                if c.get("group") == name:
+                    c["group"] = DEFAULT_GROUP
+                    moved += 1
+            st.save_contacts()
+        save_config(cfg)
+        self._app.contacts_changed()
+        return {"ok": True, "moved": moved}
+
+    def move_to_group(self, cid, group):
+        ensure_groups(self._app.cfg, [group])
+        save_config(self._app.cfg)
+        for c in self._app.store.contacts:
+            if c["id"] == cid:
+                self._app.store.upsert_contact(dict(c, group=group))
+                break
+        self._app.contacts_changed()
+        return True
 
     # ---- היסטוריה
     def number_history(self, numbers):
@@ -1647,7 +1881,7 @@ class App:
             "event_error": self.event_error,
             "connected": self.connected, "active_call": self.active_call, "calls": self.calls_view(),
             "last_dial": self.last_dial, "missed": self.store.unseen_missed(),
-            "update": self.update_info, "is_win": IS_WIN, "ring_styles": RING_STYLES, "last_event": self.last_event, "seen_events": self.seen_events,
+            "update": self.update_info, "is_win": IS_WIN, "ring_styles": RING_STYLES, "groups": self.api.get_groups(), "last_event": self.last_event, "seen_events": self.seen_events,
             "hotkey_ok": keyboard is not None,
         }
 
@@ -2183,9 +2417,12 @@ class App:
                     c = self.store.find_by_number(num)
                     last = next((h for h in reversed(self.store.history)
                                  if digits_key(h["number"]) == digits_key(num)), None)
-                    self.popup("call", {"type": "incoming", "number": num, "pretty": pretty(num),
+                    gname = (c or {}).get("group") or ""
+                    ginfo = next((g for g in self.cfg.get("groups", []) if g["name"] == gname), None)
+                    tag = {"group": gname, "group_color": ginfo.get("color")} if ginfo and ginfo.get("show_incoming") else {}
+                    self.popup("call", dict({"type": "incoming", "number": num, "pretty": pretty(num),
                                         "name": name, "known": known, "note": (c or {}).get("note", ""),
-                                        "last_ts": last["ts"] if last else None}, 236)
+                                        "last_ts": last["ts"] if last else None}, **tag), 236)
         elif e == "outgoing":
             self.calls[key] = {"key": key, "call_id": ev["call_id"], "number": num, "name": name,
                                "start": now, "answered": False, "dir": "out", "held": False}

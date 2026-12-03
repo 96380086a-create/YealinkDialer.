@@ -222,6 +222,20 @@
         font: inherit; font-size: 12px; font-weight: 600; display: flex; flex-direction: column; align-items: center; gap: 6px; }
   .th i { width: 40px; height: 26px; border-radius: 7px; display: block; border: 1px solid rgba(0,0,0,.12); }
   .th.on { border-color: var(--accent); background: var(--accent-soft); }
+  /* ---------- קבוצות ---------- */
+  .gchips { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; margin-bottom: 6px; scrollbar-width: thin; }
+  .gchips .chip-btn { white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; flex: none; }
+  .gchips .chip-btn i { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+  .gchips .chip-btn small { opacity: .75; font-weight: 500; }
+  .gtag { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 99px;
+          background: color-mix(in srgb, var(--gc, #64748b) 14%, var(--card)); color: color-mix(in srgb, var(--gc, #64748b) 80%, var(--ink)); margin-right: 6px; vertical-align: 1px; }
+  .grow { display: flex; align-items: center; gap: 10px; padding: 9px 0; border-top: 1px solid var(--line); }
+  .grow:first-of-type { border-top: 0; }
+  .grow .gdot { width: 22px; height: 22px; border-radius: 50%; border: 0; cursor: pointer; flex: none; box-shadow: var(--shadow-sm); }
+  .grow .gname { flex: 1; min-width: 0; font-weight: 600; }
+  .grow .gname small { display: block; font-weight: 400; color: var(--muted); font-size: 11.5px; }
+  .grow .tgl { font-size: 11px; color: var(--muted); display: flex; align-items: center; gap: 6px; cursor: pointer; white-space: nowrap; }
+  .cv-top .gpill { display: inline-block; margin-top: 6px; font-size: 12px; font-weight: 700; padding: 2px 10px; border-radius: 99px; background: rgba(255,255,255,.2); }
   /* ---------- מועדפים ---------- */
   #favTiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px 4px; margin: 0 0 8px; }
   #favTiles:empty { display: none; }
@@ -340,12 +354,11 @@
       <button class="btn icon primary" title="איש קשר חדש" onclick="editContact()" data-icon="plus"></button>
     </div>
     <div class="chips">
-      <button class="chip-btn on" data-cf="all">הכל</button>
-      <button class="chip-btn" data-cf="fav">מועדפים</button>
-      <span style="flex:1"></span>
       <button class="chip-btn" onclick="importContacts()"><span data-icon="upload" class="ic-inline"></span> ייבוא</button>
       <button class="chip-btn" onclick="exportContacts()"><span data-icon="download" class="ic-inline"></span> ייצוא</button>
+      <button class="chip-btn" onclick="saveTemplate()"><span data-icon="download" class="ic-inline"></span> תבנית Excel</button>
     </div>
+    <div class="gchips" id="gchips"></div>
     <div id="favWrap"></div>
     <div class="list" id="contactList"></div>
   </section>
@@ -399,6 +412,14 @@
         <p class="sub" style="margin-top:8px">בממשק הטלפון: <b>Features › Action URL</b>. העתק כל שורה לשדה המתאים ולחץ Confirm.</p>
         <div id="urlList"></div>
       </details>
+    </div>
+
+    <div class="card">
+      <h3><span data-icon="users"></span>קבוצות אנשי קשר</h3>
+      <p class="sub">לחיצה על העיגול מחליפה צבע. "בשיחה נכנסת" מציג את שם הקבוצה בחלון השיחה הנכנסת. מחיקת קבוצה מעבירה את אנשי הקשר שלה ל"כללי".</p>
+      <div id="groupList"></div>
+      <div class="btns"><button class="btn primary" onclick="newGroup()"><span data-icon="plus" class="ic-inline"></span> קבוצה חדשה</button>
+        <button class="btn" onclick="saveTemplate()">תבנית Excel לאנשי קשר</button></div>
     </div>
 
     <div class="card">
@@ -505,6 +526,7 @@
     <div class="field"><label>שם</label><input id="cmName"></div>
     <div class="field"><label>מספרי טלפון</label><div id="cmPhones"></div>
       <button class="btn sm" onclick="addPhoneLine('')"><span data-icon="plus" class="ic-inline"></span> מספר נוסף</button></div>
+    <div class="field"><label>קבוצה</label><select id="cmGroup"></select></div>
     <div class="field"><label>הערה</label><input id="cmNote"></div>
     <label class="switch">מועדף (מופיע בתפריט ליד השעון)<span class="tg"><input type="checkbox" id="cmFav"><span></span></span></label>
     <div class="btns" style="margin-top:14px">
@@ -513,6 +535,15 @@
       <span style="flex:1"></span>
       <button class="btn danger" id="cmDel" onclick="deleteContact()">מחק</button>
     </div>
+  </div>
+</div>
+<div class="modal-bg" id="gModal" onclick="if(event.target===this)gModalClose(null)">
+  <div class="modal">
+    <h2 id="gmTitle">לאיזו קבוצה לשייך?</h2>
+    <p class="sub" id="gmSub" style="margin:0 0 10px;color:var(--muted);font-size:13px"></p>
+    <div class="field" id="gmSelWrap"><label>קבוצה קיימת</label><select id="gmSel"></select></div>
+    <div class="field"><label id="gmNewLbl">או קבוצה חדשה</label><input id="gmNew" placeholder="למשל: מחזור 11"></div>
+    <div class="btns"><button class="btn primary" onclick="gModalOk()">אישור</button><button class="btn" onclick="gModalClose(null)">ביטול</button></div>
   </div>
 </div>
 <div id="snack"></div>
@@ -669,11 +700,20 @@ async function dialNow() {
 }
 
 /* ---------- אנשי קשר ---------- */
-document.querySelectorAll('[data-cf]').forEach(b => b.onclick = () => {
-  cFilter = b.dataset.cf; document.querySelectorAll('[data-cf]').forEach(x => x.classList.toggle('on', x === b)); renderContacts();
-});
+let groups = [];
+const gColor = name => (groups.find(g => g.name === name) || {}).color || '#64748b';
+function renderGroupChips() {
+  const favN = contacts.filter(c => c.fav).length;
+  const items = [['all', 'הכל', null, contacts.length], ['fav', 'מועדפים', '#f59e0b', favN]]
+    .concat(groups.map(g => ['g:' + g.name, g.name, g.color, contacts.filter(c => (c.group || 'כללי') === g.name).length]));
+  if (!items.some(i => i[0] === cFilter)) cFilter = 'all';
+  $('gchips').innerHTML = items.map(([k, l, col, n]) =>
+    `<button class="chip-btn ${k === cFilter ? 'on' : ''}" data-cf="${esc(k)}">${col ? `<i style="background:${col}"></i>` : ''}${esc(l)} <small>${n}</small></button>`).join('');
+  $('gchips').querySelectorAll('[data-cf]').forEach(b => b.onclick = () => { cFilter = b.dataset.cf; renderContacts(); });
+}
+async function loadGroups() { groups = await api.get_groups(); }
 $('cSearch').addEventListener('input', renderContacts);
-async function loadContacts() { contacts = await api.search_contacts(''); renderContacts(); }
+async function loadContacts() { contacts = await api.search_contacts(''); await loadGroups(); renderContacts(); }
 function renderFavTiles(show) {
   const favs = contacts.filter(c => c.fav && c.phones.length).slice(0, 8);
   const w = $('favWrap');
@@ -688,8 +728,10 @@ function renderFavTiles(show) {
 }
 function renderContacts() {
   const q = $('cSearch').value.trim().toLowerCase(), qd = q.replace(/\D/g, '');
+  renderGroupChips();
   renderFavTiles(!q && cFilter === 'all');
-  let list = contacts.filter(c => (cFilter !== 'fav' || c.fav) &&
+  const gsel = cFilter.startsWith('g:') ? cFilter.slice(2) : null;
+  let list = contacts.filter(c => (cFilter !== 'fav' || c.fav) && (!gsel || (c.group || 'כללי') === gsel) &&
     (!q || c.name.toLowerCase().includes(q) || (qd && c.phones.some(p => p.replace(/\D/g, '').includes(qd)))));
   const el = $('contactList');
   if (!list.length) {
@@ -702,7 +744,7 @@ function renderContacts() {
     const L = (c.name[0] || '#').toUpperCase();
     if (!q && cFilter === 'all' && L !== letter) { letter = L; html += `<div class="group">${esc(L)}</div>`; }
     html += `<div class="row" data-id="${c.id}">${avatarHTML(c.name, c.phones[0])}
-      <div class="t"><b>${esc(c.name)}</b><span class="num">${esc(c.phones.map(prettyNum).join('  ·  '))}</span></div>
+      <div class="t"><b>${esc(c.name)}${!gsel && c.group && c.group !== 'כללי' ? `<span class="gtag" style="--gc:${gColor(c.group)}">${esc(c.group)}</span>` : ''}</b><span class="num">${esc(c.phones.map(prettyNum).join('  ·  '))}</span></div>
       <button class="btn icon ghost star ${c.fav ? 'on' : ''}" data-fav="${c.id}" title="מועדף" data-icon="star"></button>
       <button class="btn icon call" data-call="${esc(c.phones[0] || '')}" title="חייג" data-icon="phone"></button></div>`;
   }
@@ -730,6 +772,11 @@ function contactMenu(e, c) {
     items.push({ cmd: 'card', icon: 'user', label: 'פרטים', run: () => openCard(c) });
     items.push({ cmd: 'contact', icon: 'useradd', label: 'עריכת איש קשר', run: () => editContact(c) });
     items.push({ cmd: 'fav', icon: 'star', label: c.fav ? 'הסר ממועדפים' : 'הוסף למועדפים', run: () => api.toggle_fav(c.id) });
+    items.push({ cmd: 'group', icon: 'users', label: 'העבר לקבוצה...', run: () => setTimeout(() => showMenu(e.clientX, e.clientY, 'העבר את ' + c.name + ' לקבוצה',
+      groups.map(g => ({ cmd: 'g', icon: g.name === (c.group || 'כללי') ? 'check' : 'users', label: g.name,
+        run: async () => { await api.move_to_group(c.id, g.name); await loadContacts(); snack('הועבר ל' + g.name); } }))
+      .concat(['-', { cmd: 'gnew', icon: 'plus', label: 'קבוצה חדשה...', run: async () => {
+        const n = await askGroup('קבוצה חדשה', 'איש הקשר יועבר אליה', false); if (n) { await api.move_to_group(c.id, n); await loadContacts(); } } }])), 30) });
     items.push({ cmd: 'delete', icon: 'trash', label: 'מחק', danger: true, run: async () => { if (confirm('למחוק את ' + c.name + '?')) { await api.delete_contact(c.id); loadContacts(); } } });
     showMenu(e.clientX, e.clientY, c.name, items);
     }
@@ -744,6 +791,9 @@ function editContact(c, presetNumber) {
   $('cmTitle').textContent = c ? 'עריכת איש קשר' : 'איש קשר חדש';
   $('cmName').value = c ? c.name : ''; $('cmNote').value = c ? (c.note || '') : ''; $('cmFav').checked = !!(c && c.fav);
   $('cmPhones').innerHTML = ''; ((c && c.phones.length) ? c.phones : [presetNumber || '']).forEach(addPhoneLine);
+  const curG = (c && c.group) || (cFilter.startsWith('g:') ? cFilter.slice(2) : 'כללי');
+  $('cmGroup').innerHTML = groups.map(g => `<option ${g.name === curG ? 'selected' : ''}>${esc(g.name)}</option>`).join('') + '<option value="__new">+ קבוצה חדשה...</option>';
+  $('cmGroup').dataset.prev = curG;
   $('cmDel').style.display = c ? '' : 'none';
   $('cModal').classList.add('show'); setTimeout(() => $('cmName').focus(), 50);
 }
@@ -751,16 +801,49 @@ function closeModal() { $('cModal').classList.remove('show'); }
 async function saveContact() {
   const phones = [...$('cmPhones').querySelectorAll('input')].map(i => i.value.trim()).filter(Boolean);
   if (!phones.length) { snack('יש להזין לפחות מספר אחד'); return; }
-  await api.save_contact({ id: editing && editing.id, name: $('cmName').value, phones, fav: $('cmFav').checked, note: $('cmNote').value });
+  let grp = $('cmGroup').value;
+  if (grp === '__new') grp = $('cmGroup').dataset.prev || 'כללי';
+  await api.save_contact({ id: editing && editing.id, name: $('cmName').value, phones, fav: $('cmFav').checked, note: $('cmNote').value, group: grp });
   closeModal(); snack('נשמר'); loadContacts();
 }
 async function deleteContact() {
   if (!editing || !confirm('למחוק את ' + editing.name + '?')) return;
   await api.delete_contact(editing.id); closeModal(); loadContacts();
 }
+let gResolve = null;
+function askGroup(title, sub, allowExisting = true) {
+  $('gmTitle').textContent = title; $('gmSub').textContent = sub || '';
+  $('gmSelWrap').style.display = allowExisting ? '' : 'none';
+  $('gmNewLbl').textContent = allowExisting ? 'או קבוצה חדשה' : 'שם הקבוצה';
+  $('gmSel').innerHTML = groups.map(g => `<option>${esc(g.name)}</option>`).join('');
+  $('gmNew').value = ''; $('gModal').classList.add('show');
+  setTimeout(() => (allowExisting ? $('gmSel') : $('gmNew')).focus(), 50);
+  return new Promise(res => gResolve = res);
+}
+function gModalOk() { const v = $('gmNew').value.trim() || ($('gmSelWrap').style.display === 'none' ? '' : $('gmSel').value); gModalClose(v || null); }
+function gModalClose(v) { $('gModal').classList.remove('show'); if (gResolve) { gResolve(v); gResolve = null; } }
+$('gmNew').addEventListener('keydown', e => { if (e.key === 'Enter') gModalOk(); });
+$('cmGroup').onchange = async () => {
+  if ($('cmGroup').value !== '__new') { $('cmGroup').dataset.prev = $('cmGroup').value; return; }
+  const name = await askGroup('קבוצה חדשה', '', false);
+  if (name) { await api.add_group(name); await loadGroups(); }
+  const cur = name || $('cmGroup').dataset.prev;
+  $('cmGroup').innerHTML = groups.map(g => `<option ${g.name === cur ? 'selected' : ''}>${esc(g.name)}</option>`).join('') + '<option value="__new">+ קבוצה חדשה...</option>';
+  $('cmGroup').dataset.prev = cur;
+};
+async function saveTemplate() {
+  const r = await api.save_template();
+  if (r.ok) snack('התבנית נשמרה: ' + r.path, 4500); else if (!r.cancel) snack('השמירה נכשלה: ' + (r.error || ''));
+}
 async function importContacts() {
-  const r = await api.import_contacts();
+  let r = await api.import_contacts();
   if (r.cancel) return;
+  if (r.need_group) {
+    await loadGroups();
+    const g = await askGroup('לאיזו קבוצה לשייך?', `בקובץ אין עמודת "קבוצה". כל ${r.count} אנשי הקשר שבו ישויכו לקבוצה שתבחר.`);
+    if (!g) return;
+    r = await api.import_contacts_path(r.path, g);
+  }
   if (r.ok) { snack(`יובאו ${r.added} אנשי קשר חדשים (סה"כ ${r.total})`, 4000); loadContacts(); }
   else snack('הייבוא נכשל: ' + r.error, 5000);
 }
@@ -855,6 +938,7 @@ async function openCard(c) {
       ${avatarHTML(c.name, c.phones[0])}
       <h2>${esc(title)}</h2>
       <div class="sub">${known ? esc(c.phones.length > 1 ? c.phones.length + ' מספרים' : (phoneKind(c.phones[0]) || '')) : 'לא שמור באנשי קשר'}</div>
+      ${known && c.group ? `<div class="gpill">${esc(c.group)}</div>` : ''}
       <div class="cv-acts">
         <button class="cv-act call" data-a="call" data-icon="phone"></button>
         <button class="cv-act" data-a="edit" data-icon="keypad"></button>
@@ -918,7 +1002,28 @@ async function clearHistory() { if (confirm('לנקות את כל היסטורי
 const TXT = ['phone_ip', 'username', 'password', 'hotkey', 'prefix', 'event_port', 'strip_suffix'];
 const CHK = ['https', 'clipboard_watch', 'confirm', 'incoming_popup', 'auto_update', 'ring_enable', 'incall_popup', 'strip_suffix_enable'];
 const KEYN = ['hangup', 'answer', 'reject', 'mute', 'hold', 'star', 'pound', 'swap'];
+async function renderGroupSettings() {
+  await loadGroups();
+  const COLORS = ['#64748b', '#2563eb', '#16a34a', '#9333ea', '#ea580c', '#0891b2', '#db2777', '#ca8a04', '#4f46e5', '#dc2626'];
+  $('groupList').innerHTML = groups.map((g, i) => `<div class="grow" data-i="${i}">
+      <button class="gdot" style="background:${g.color}" title="החלף צבע"></button>
+      <div class="gname">${esc(g.name)}<small>${g.count} אנשי קשר</small></div>
+      <label class="tgl">בשיחה נכנסת <span class="tg"><input type="checkbox" ${g.show_incoming ? 'checked' : ''}><span></span></span></label>
+      ${g.name === 'כללי' ? '<span style="width:72px"></span>' : `<button class="btn icon ghost" data-ren title="שינוי שם" data-icon="edit"></button>
+      <button class="btn icon ghost" data-del title="מחיקה" data-icon="trash"></button>`}</div>`).join('');
+  hydrateIcons($('groupList'));
+  $('groupList').querySelectorAll('.grow').forEach(r => {
+    const g = groups[+r.dataset.i];
+    r.querySelector('.gdot').onclick = async () => { const c = COLORS[(COLORS.indexOf(g.color) + 1) % COLORS.length]; await api.update_group(g.name, { color: c }); renderGroupSettings(); };
+    r.querySelector('input').onchange = async e => { await api.update_group(g.name, { show_incoming: e.target.checked }); };
+    const ren = r.querySelector('[data-ren]'), del = r.querySelector('[data-del]');
+    if (ren) ren.onclick = async () => { const n = await askGroup('שינוי שם הקבוצה "' + g.name + '"', '', false); if (n) { const x = await api.update_group(g.name, { name: n }); if (!x.ok) snack(x.error); renderGroupSettings(); } };
+    if (del) del.onclick = async () => { if (!confirm(`למחוק את הקבוצה "${g.name}"? ${g.count} אנשי הקשר שבה יעברו ל"כללי".`)) return; await api.delete_group(g.name); renderGroupSettings(); };
+  });
+}
+async function newGroup() { const n = await askGroup('קבוצה חדשה', '', false); if (!n) return; const r = await api.add_group(n); if (!r.ok) snack(r.error); renderGroupSettings(); }
 async function fillSettings(keepInputs) {
+  renderGroupSettings();
   if (!S) await loadState();
   const c = S.cfg;
   if (!keepInputs) {
