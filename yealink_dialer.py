@@ -43,7 +43,7 @@ except Exception as _e:  # pragma: no cover
     webview = None
     _WEBVIEW_ERR = repr(_e)
 
-APP_VERSION = "2.6.3"
+APP_VERSION = "2.6.4"
 APP_NAME = "YealinkDialer"
 APP_TITLE = "חייגן Yealink"
 REPO = "96380086a-create/YealinkDialer."
@@ -2113,9 +2113,14 @@ class App:
         num = strip_suffix(ev["number"], self.cfg)
         ev["number"] = num
         key = ev["call_id"] or num
-        name = (self.store.name_for(num) or ev["display"]) if num else ev["display"]
-        if ev["display"] and digits_key(ev["display"]) == digits_key(num) and digits_key(num):
-            name = self.store.name_for(num)
+        disp = (ev["display"] or "").strip()
+        # שם תצוגה שהוא בעצם מספר (למשל 0533150260201) - לא שם. מתעלמים ממנו.
+        if disp and re.fullmatch(r"[\d\s\-+().*#]+", disp):
+            disp = ""
+        elif disp:
+            disp = CANDIDATE_RE.sub(lambda m: strip_suffix(normalize(m.group(0)) or m.group(0)), disp)
+        ev["display"] = disp
+        name = (self.store.name_for(num) or disp) if num else disp
         with self.call_lock:
             self._handle_event(e, key, num, name, ev)
         self.refresh_ui("call")
@@ -2693,9 +2698,10 @@ class App:
             step("clipboard/hotkey detection strips suffix", ex2 == ["0501234567"], ex2)
             step("suffix default on", DEFAULTS["strip_suffix_enable"] is True, DEFAULTS["strip_suffix_enable"])
             g0 = lambda path: requests.get(f"http://127.0.0.1:{self.cfg.get('event_port', 47652)}/yl" + path, timeout=5)
-            g0("/incoming/SX1/sip:0521234567201@x/X"); time.sleep(3)
+            g0("/incoming/SX1/sip:0521234567201@x/0521234567201"); time.sleep(3)
             pp = self.popup_payloads.get("call", {})
             step("incoming number shown without suffix", pp.get("number") == "0521234567", pp.get("number"))
+            step("numeric display name ignored", pp.get("name") in ("", None), pp.get("name"))
             g0("/terminated/SX1/sip:0521234567201@x/X"); time.sleep(1.5)
             hh = self.api.get_history()
             step("history without suffix", bool(hh) and hh[0]["number"] == "0521234567", hh[:1])
