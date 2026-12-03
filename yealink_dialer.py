@@ -43,7 +43,7 @@ except Exception as _e:  # pragma: no cover
     webview = None
     _WEBVIEW_ERR = repr(_e)
 
-APP_VERSION = "2.6.0"
+APP_VERSION = "2.6.1"
 APP_NAME = "YealinkDialer"
 APP_TITLE = "חייגן Yealink"
 REPO = "96380086a-create/YealinkDialer."
@@ -1457,6 +1457,17 @@ class Api:
         self._app.update_tray_icon()
         return True
 
+    def delete_history(self, ids):
+        ids = set(ids or [])
+        st = self._app.store
+        with st.lock:
+            before = len(st.history)
+            st.history = [h for h in st.history if h["id"] not in ids]
+            st.save_history()
+            n = before - len(st.history)
+        self._app.update_tray_icon()
+        return n
+
     def clear_history(self):
         st = self._app.store
         with st.lock:
@@ -2679,6 +2690,15 @@ class App:
             cv = self.main_win.evaluate_js("document.getElementById('card').classList.contains('show') && document.querySelectorAll('#card .cv-ph').length")
             step("contact card opens", int(cv or 0) >= 1, cv)
             self.main_win.evaluate_js("closeCard()")
+            for i in range(3):
+                self.store.add_history("missed", "0549990001")
+            self.js("go('history')"); time.sleep(1.2)
+            nb = len(self.store.history)
+            self.main_win.evaluate_js("window.confirm=()=>true;(function(){var r=document.querySelector('#historyList .row');"
+                                      "r.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,clientX:200,clientY:200}));"
+                                      "document.querySelector('#ctxMenu [data-cmd=delete]').click()})()")
+            time.sleep(1.5)
+            step("delete history row", len(self.store.history) == nb - 3, (nb, len(self.store.history)))
             for i in range(3):
                 self.store.add_history("missed", "0549990001")
             self.js("go('history')"); time.sleep(1.2)

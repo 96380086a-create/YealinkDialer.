@@ -803,6 +803,7 @@ function renderHistory() {
       ${h.name ? '' : `<button class="btn icon ghost" data-add="${esc(h.number)}" title="שמור כאיש קשר" data-icon="useradd"></button>`}
       <button class="btn icon call" data-call="${esc(h.number)}" title="חייג" data-icon="phone"></button></div>`;
   });
+  window._hgroups = groups;
   el.innerHTML = html; hydrateIcons(el);
   el.querySelectorAll('.row').forEach(r => r.onclick = e => {
     const add = e.target.closest('[data-add]');
@@ -822,6 +823,16 @@ function renderHistory() {
       '-',
       known ? { cmd: 'contact', icon: 'useradd', label: 'עריכת איש קשר', run: () => { go('contacts'); editContact(known); } }
             : { cmd: 'contact', icon: 'useradd', label: 'שמור כאיש קשר', run: () => { go('contacts'); editContact(null, n); } },
+      '-',
+      (() => {
+        const g = (window._hgroups || [])[+r.dataset.g] || { items: [] }, cnt = g.items.length;
+        return { cmd: 'delete', icon: 'trash', danger: true, label: cnt > 1 ? `מחק ${cnt} שיחות מההיסטוריה` : 'מחק מההיסטוריה',
+          run: async () => {
+            if (cnt > 1 && !confirm(`למחוק ${cnt} שיחות עם ${prettyNum(n)} מההיסטוריה?`)) return;
+            await api.delete_history(g.items.map(x => x.id));
+            await loadHistory(); loadState(); snack(cnt > 1 ? `נמחקו ${cnt} שיחות` : 'השיחה נמחקה');
+          } };
+      })(),
     ]);
   });
 }
