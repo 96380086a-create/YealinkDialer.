@@ -142,7 +142,9 @@
   .row .t b { display: block; font-size: 14.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .row .t span { font-size: 12.5px; color: var(--muted); }
   .num { direction: ltr; unicode-bidi: isolate; display: inline-block; }
-  .row .meta { font-size: 12px; color: var(--faint); text-align: left; white-space: nowrap; }
+  .row .meta { font-size: 12px; color: var(--faint); text-align: center; white-space: nowrap; min-width: 46px; line-height: 1.3; }
+  .row .meta b { display: block; font-weight: 600; color: var(--muted); font-size: 12.5px; }
+  .row .meta small { display: block; font-size: 11.5px; }
   .row.missed .t b { color: var(--red); }
   .group { font-size: 12px; font-weight: 700; color: var(--faint); margin: 12px 10px 4px; }
   .dir { width: 18px; height: 18px; flex: none; }
@@ -882,7 +884,7 @@ function renderHistory() {
     html += `<div class="row ${missedAll ? 'missed' : h.dir}" data-n="${esc(h.number)}" data-g="${gi}">${avatarHTML(h.name, h.number)}
       <div class="t"><b>${esc(h.name || h.pretty)}${n > 1 ? `<span class="cnt">(${n})</span>` : ''}</b>
       <span><span class="dirs">${dirIcons}</span> ${desc}${h.name ? ' · <span class="num">' + esc(h.pretty) + '</span>' : ''}</span></div>
-      <div class="meta">${timeLabel(h.ts)}</div>
+      <div class="meta">${(w => `<b>${w.top}</b>${w.sub ? `<small>${w.sub}</small>` : ''}`)(whenLabel(h.ts))}</div>
       ${h.name ? '' : `<button class="btn icon ghost" data-add="${esc(h.number)}" title="שמור כאיש קשר" data-icon="useradd"></button>`}
       <button class="btn icon call" data-call="${esc(h.number)}" title="חייג" data-icon="phone"></button></div>`;
   });

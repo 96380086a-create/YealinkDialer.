@@ -70,6 +70,16 @@ function dayLabel(ts) {
   if (diff < 7) return 'יום ' + ['ראשון', 'שני', 'שלישי', 'רביעי', 'חמישי', 'שישי', 'שבת'][d.getDay()];
   return d.getDate() + '.' + (d.getMonth() + 1) + '.' + d.getFullYear();
 }
+function whenLabel(ts) {
+  // היום: שעה בלבד. אתמול / ימי השבוע האחרון: שם היום + שעה. ישן יותר: תאריך + שעה.
+  const d = new Date(ts * 1000), t = new Date(); t.setHours(0, 0, 0, 0);
+  const diff = Math.round((t - new Date(d.getFullYear(), d.getMonth(), d.getDate())) / 864e5);
+  const time = hhmm(d);
+  if (diff <= 0) return { top: time, sub: '' };
+  if (diff === 1) return { top: 'אתמול', sub: time };
+  if (diff < 7) return { top: (d.getDay() === 6 ? 'שבת' : 'יום ' + ['א׳', 'ב׳', 'ג׳', 'ד׳', 'ה׳', 'ו׳'][d.getDay()]), sub: time };
+  return { top: d.getDate() + '.' + (d.getMonth() + 1) + '.' + String(d.getFullYear()).slice(-2), sub: time };
+}
 function timeLabel(ts) { const s = Date.now() / 1000 - ts; if (s < 60) return 'עכשיו'; if (s < 3600) return `לפני ${Math.floor(s / 60)} ד׳`; return hhmm(new Date(ts * 1000)); }
 function applyTheme(t, accent) {
   const sysDark = window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches;
