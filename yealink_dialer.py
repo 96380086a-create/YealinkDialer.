@@ -43,7 +43,7 @@ except Exception as _e:  # pragma: no cover
     webview = None
     _WEBVIEW_ERR = repr(_e)
 
-APP_VERSION = "2.7.1"
+APP_VERSION = "2.8.0"
 APP_NAME = "YealinkDialer"
 APP_TITLE = "חייגן Yealink"
 REPO = "96380086a-create/YealinkDialer."
@@ -88,7 +88,11 @@ DEFAULTS = {
     "strip_suffix_enable": True,   # הסרת סיומת קבועה (201) מכל מספר, בכל מקום
     "strip_suffix": "201",
     # קבוצות אנשי קשר: שם, צבע, והאם להציג את שם הקבוצה בחלון שיחה נכנסת
-    "groups": [{"name": "כללי", "color": "#64748b", "show_incoming": False}],      # חלון קטן בזמן שיחה: משך + מקלדת שלוחות
+    "groups": [{"name": "כללי", "color": "#64748b", "show_incoming": False}],
+    "phone_mac": "",           # מזהה החומרה של הטלפון - לזיהוי גם אחרי שהכתובת משתנה
+    "phone_model": "",
+    "events_pc_ip": "",        # כתובת המחשב שהוגדרה בטלפון לדיווחים
+    "auto_find_phone": True,      # חלון קטן בזמן שיחה: משך + מקלדת שלוחות
     "ring_file": "",           # קובץ WAV מותאם (ריק = צלצול מובנה)
     "ring_volume": 70,
     "ring_style": "default",
@@ -729,6 +733,82 @@ class YealinkPhone:
 
     def reachable(self):
         return requests.get(self.base() + "/", timeout=4, verify=False).status_code
+
+
+YEALINK_MAC_PREFIXES = ("00:15:65", "80:5e:c0", "80:5e:0c", "24:9a:d8", "44:db:d2", "00:0d:4b", "24:9e:ab", "c4:fc:22")
+
+
+def looks_like_yealink(resp):
+    """האם תשובת HTTP הגיעה מטלפון Yealink. מחזיר את שם הדגם אם אפשר."""
+    try:
+        text = (resp.headers.get("Server", "") + " " + resp.text[:20000])
+    except Exception:
+        return None
+    low = text.lower()
+    if "yealink" not in low and "sip-t" not in low and "classic ip phone" not in low:
+        return None
+    m = re.search(r"(SIP-T\d+[A-Z]*|T\d{2}[A-Z]?\b|W\d{2}P)", text)
+    return m.group(1) if m else "Yealink"
+
+
+def probe_phone(host, timeout=1.5):
+    """בודק כתובת אחת (http ואז https). מחזיר dict או None."""
+    for scheme in ("http", "https"):
+        try:
+            r = requests.get(f"{scheme}://{host}/", timeout=timeout, verify=False, allow_redirects=True)
+        except Exception:
+            continue
+        model = looks_like_yealink(r)
+        if model:
+            return {"ip": host, "https": scheme == "https", "model": model}
+    return None
+
+
+def mac_for_ip(ip):
+    """כתובת MAC מטבלת ARP של Windows (אחרי שהייתה תקשורת עם הכתובת)."""
+    if not IS_WIN or not ip:
+        return ""
+    try:
+        out = subprocess.run(["arp", "-a", ip.split(":")[0]], capture_output=True, text=True,
+                             timeout=5, creationflags=0x08000000).stdout
+        m = re.search(r"([0-9a-fA-F]{2}[-:]){5}[0-9a-fA-F]{2}", out)
+        return m.group(0).replace("-", ":").lower() if m else ""
+    except Exception:
+        return ""
+
+
+def _port_open(host, port, timeout=0.35):
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except Exception:
+        return False
+
+
+def scan_for_phones(hosts=None, workers=64):
+    """סורק את הרשת המקומית (/24 של המחשב) ומחזיר רשימת טלפוני Yealink שנמצאו."""
+    from concurrent.futures import ThreadPoolExecutor
+    if hosts is None:
+        me = local_ip_towards("8.8.8.8")
+        if not re.match(r"^\d+\.\d+\.\d+\.\d+$", me) or me.startswith("127."):
+            return []
+        base = me.rsplit(".", 1)[0]
+        hosts = [f"{base}.{i}" for i in range(1, 255) if f"{base}.{i}" != me]
+
+    def check(h):
+        hp = h.split(":")
+        if len(hp) == 1 and not (_port_open(h, 80) or _port_open(h, 443)):
+            return None
+        return probe_phone(h)
+
+    found = []
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        for res in ex.map(check, hosts):
+            if res:
+                found.append(res)
+    for f in found:
+        f["mac"] = mac_for_ip(f["ip"])
+    return found
 
 
 def explain_error(x):
@@ -1506,6 +1586,14 @@ class Api:
     def setup_phone_events(self):
         return self._app.setup_phone_events()
 
+    def find_phone(self):
+        r = self._app.find_phone(interactive=True)
+        return r
+
+    def use_phone(self, info):
+        self._app.apply_phone_ip(info, announce=True)
+        return self._app.state()
+
     def test_popup(self):
         port = self._app.cfg.get("event_port", 47652)
         ip = local_ip_towards(self._app.cfg.get("phone_ip"))
@@ -1881,7 +1969,7 @@ class App:
             "event_error": self.event_error,
             "connected": self.connected, "active_call": self.active_call, "calls": self.calls_view(),
             "last_dial": self.last_dial, "missed": self.store.unseen_missed(),
-            "update": self.update_info, "is_win": IS_WIN, "ring_styles": RING_STYLES, "groups": self.api.get_groups(), "last_event": self.last_event, "seen_events": self.seen_events,
+            "update": self.update_info, "is_win": IS_WIN, "ring_styles": RING_STYLES, "phone_model": self.cfg.get("phone_model", ""), "groups": self.api.get_groups(), "last_event": self.last_event, "seen_events": self.seen_events,
             "hotkey_ok": keyboard is not None,
         }
 
@@ -2146,14 +2234,102 @@ class App:
                 pass
 
     # ------------------------------------------------------------------ status
+    def check_phone(self):
+        """True אם בכתובת השמורה עונה טלפון Yealink. שומר את ה-MAC והדגם."""
+        ip = (self.cfg.get("phone_ip") or "").strip()
+        if not ip:
+            return False
+        info = probe_phone(ip, timeout=3)
+        if not info:
+            return False
+        mac = mac_for_ip(ip)
+        if mac and self.cfg.get("phone_mac") and mac != self.cfg["phone_mac"]:
+            log.info("device at %s has MAC %s, expected %s", ip, mac, self.cfg["phone_mac"])
+            return False   # טלפון אחר (למשל הטלפון השני) קיבל את הכתובת
+        changed = False
+        if mac and not self.cfg.get("phone_mac"):
+            self.cfg["phone_mac"] = mac
+            changed = True
+        if info.get("model") and info["model"] != self.cfg.get("phone_model"):
+            self.cfg["phone_model"] = info["model"]
+            changed = True
+        if changed:
+            save_config(self.cfg)
+        return True
+
+    def find_phone(self, interactive=False):
+        """מחפש את הטלפון ברשת. מחזיר dict עם תוצאה."""
+        if getattr(self, "_finding", False):
+            return {"ok": False, "busy": True}
+        self._finding = True
+        try:
+            found = scan_for_phones(self._scan_hosts_for_test) if getattr(self, "_scan_hosts_for_test", None) \
+                else scan_for_phones()
+            log.info("scan found %s", found)
+            mac = self.cfg.get("phone_mac")
+            pick = None
+            if mac:
+                pick = next((f for f in found if f.get("mac") == mac), None)
+            elif len(found) == 1:
+                pick = found[0]
+            if pick:
+                self.apply_phone_ip(pick, announce=True)
+                return {"ok": True, "phone": pick, "found": found}
+            return {"ok": False, "found": found}
+        finally:
+            self._finding = False
+
+    def apply_phone_ip(self, info, announce=False):
+        old = self.cfg.get("phone_ip")
+        self.cfg["phone_ip"] = info["ip"]
+        self.cfg["https"] = bool(info.get("https"))
+        if info.get("mac"):
+            self.cfg["phone_mac"] = info["mac"]
+        if info.get("model"):
+            self.cfg["phone_model"] = info["model"]
+        save_config(self.cfg)
+        self.connected = True
+        self.refresh_ui("status")
+        self.refresh_ui("settings")
+        if announce and old != info["ip"]:
+            self.toast("כתובת הטלפון עודכנה", f"הטלפון נמצא בכתובת חדשה: {info['ip']}\n(הכתובת הקודמת: {old or 'לא הוגדרה'})",
+                       "success", timeout=12)
+        self.ensure_events_target(force=old != info["ip"])
+
+    def ensure_events_target(self, force=False):
+        """אם כתובת המחשב השתנתה מאז שהוגדרו הדיווחים - מעדכן את הטלפון."""
+        if not self.cfg.get("events_pc_ip") and not force:
+            return
+        pc = local_ip_towards(self.cfg.get("phone_ip"))
+        if force or pc != self.cfg.get("events_pc_ip"):
+            r = self.setup_phone_events()
+            log.info("auto events setup (pc ip %s): %s", pc, r)
+
     def status_loop(self):
+        last_scan = 0
         while True:
             if self.cfg.get("phone_ip"):
+                ok = False
                 try:
-                    YealinkPhone(self.cfg).reachable()
-                    ok = True
+                    ok = self.check_phone()
                 except Exception:
                     ok = False
+                if not ok and self.cfg.get("auto_find_phone", True) and time.time() - last_scan > 120:
+                    last_scan = time.time()
+                    try:
+                        fr = self.find_phone()
+                        ok = fr.get("ok", False)
+                        if not ok and len(fr.get("found") or []) > 1 and not getattr(self, "_multi_warned", False):
+                            self._multi_warned = True
+                            self.toast("לא נמצא הטלפון", "נמצאו ברשת כמה טלפוני Yealink. בהגדרות לחץ \"חפש את הטלפון ברשת\" ובחר את הטלפון שלך.",
+                                       "error", actions=[{"label": "פתח הגדרות", "action": "settings", "style": "primary"}], timeout=30)
+                    except Exception as e:
+                        log.info("find_phone failed: %s", e)
+                if ok:
+                    try:
+                        self.ensure_events_target()
+                    except Exception:
+                        pass
                 if ok != self.connected:
                     self.connected = ok
                     self.refresh_ui("status")
@@ -2181,6 +2357,16 @@ class App:
                 err = "" if ok else explain_error(r)
             except Exception as e:
                 ok, err = False, explain_error(e)
+                if self.cfg.get("auto_find_phone", True) and \
+                        isinstance(e, (requests.exceptions.ConnectionError, requests.exceptions.Timeout)):
+                    self.toast("מחפש את הטלפון...", "הטלפון לא נמצא בכתובת השמורה. מחפש אותו ברשת.", "progress", timeout=30)
+                    if self.find_phone().get("ok"):
+                        try:
+                            r = YealinkPhone(self.cfg).dial(number)
+                            ok = r.status_code == 200
+                            err = "" if ok else explain_error(r)
+                        except Exception as e2:
+                            ok, err = False, explain_error(e2)
             if ok:
                 self.connected = True
                 self.last_dial = {"number": number, "pretty": pretty(number), "name": name, "ts": time.time()}
@@ -2641,6 +2827,8 @@ class App:
                 if r.status_code != 200:
                     return {"ok": False, "error": explain_error(r)}
                 time.sleep(0.4)
+            self.cfg["events_pc_ip"] = local_ip_towards(self.cfg.get("phone_ip"))
+            save_config(self.cfg)
             return {"ok": True}
         except Exception as e:
             return {"ok": False, "error": explain_error(e)}
@@ -2648,13 +2836,16 @@ class App:
     # ------------------------------------------------------------------ settings
     def save_settings(self, data):
         old_port = self.cfg.get("event_port")
+        if "phone_ip" in data and str(data["phone_ip"]).strip() != (self.cfg.get("phone_ip") or ""):
+            self.cfg["phone_mac"] = ""    # הוזנה ידנית כתובת אחרת: נלמד מחדש איזה טלפון זה
+            self.cfg["phone_model"] = ""
         for k in ("phone_ip", "username", "password", "hotkey", "prefix", "theme", "duck_mode", "duck_when",
                   "strip_suffix", "ring_style", "accent", "answer_style"):
             if k in data:
                 v = data[k]
                 self.cfg[k] = v if k == "password" else str(v).strip()
         for k in ("https", "clipboard_watch", "confirm", "incoming_popup", "auto_update", "ring_enable",
-                  "incall_popup", "strip_suffix_enable"):
+                  "incall_popup", "strip_suffix_enable", "auto_find_phone"):
             if k in data:
                 self.cfg[k] = bool(data[k])
         if "ring_volume" in data:
@@ -2697,6 +2888,8 @@ class App:
             return {"ok": False, "error": "יש להזין כתובת IP."}
         try:
             code = YealinkPhone(cfg).reachable()
+            if not probe_phone(cfg["phone_ip"].strip(), timeout=3):
+                return {"ok": False, "error": "בכתובת הזו עונה מכשיר שאינו טלפון Yealink. לחץ \"חפש את הטלפון ברשת\"."}
             # בדיקת הרשאה עם פקודה ריקה יחסית (לא מחייגת)
             try:
                 r = YealinkPhone(cfg).key("phonecfg=get[]")
@@ -2994,6 +3187,35 @@ class App:
             self.js("go('contacts')"); time.sleep(1.5)
             gch = self.main_win.evaluate_js("[...document.querySelectorAll('#gchips .chip-btn')].map(b=>b.dataset.cf).join('|')")
             step("group filter chips", "g:מחזור 9" in (gch or ""), gch)
+            from http.server import BaseHTTPRequestHandler, HTTPServer
+
+            class _Y(BaseHTTPRequestHandler):
+                def log_message(self, *a): pass
+
+                def do_GET(self):
+                    body = b"<html><title>Yealink SIP-T31G Login</title>Classic IP Phone SIP-T31G</html>"
+                    self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+
+            class _O(BaseHTTPRequestHandler):
+                def log_message(self, *a): pass
+
+                def do_GET(self):
+                    body = b"<html><title>Printer</title></html>"
+                    self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+            ys = HTTPServer(("127.0.0.1", 0), _Y); os_ = HTTPServer(("127.0.0.1", 0), _O)
+            threading.Thread(target=ys.serve_forever, daemon=True).start()
+            threading.Thread(target=os_.serve_forever, daemon=True).start()
+            yhost, ohost = f"127.0.0.1:{ys.server_port}", f"127.0.0.1:{os_.server_port}"
+            step("identifies yealink vs other device", bool(probe_phone(yhost)) and not probe_phone(ohost),
+                 (probe_phone(yhost), probe_phone(ohost)))
+            saved = dict(self.cfg)
+            self.cfg.update(phone_ip=ohost, phone_mac="", https=False)
+            self._scan_hosts_for_test = [ohost, yhost]
+            fr = self.find_phone()
+            step("finds phone at new address", fr.get("ok") and self.cfg["phone_ip"] == yhost, (fr, self.cfg["phone_ip"]))
+            self._scan_hosts_for_test = None
+            self.cfg.clear(); self.cfg.update(saved); save_config(self.cfg)
+            self.close_popup("toast")
             se = [split_ext("03-5653030,2,1"), split_ext("035653030 שלוחה 12"), split_ext("0501234567")]
             step("extension parsing", se == [("03-5653030", ",2,1"), ("035653030", ",12"), ("0501234567", "")], se)
             res["ok"] = all(s["ok"] for s in res["steps"])

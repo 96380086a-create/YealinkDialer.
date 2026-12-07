@@ -292,6 +292,7 @@ async function doAct(a) {
   if (a === 'close') return close();
   if (a.startsWith('dial:')) { await api.dial(a.slice(5)); return; }
   if (a === 'update') { api.do_update(); return; }
+  if (a === 'settings') { api.show_main('settings'); return close(); }
   if (a === 'keypad') { if (P.type === 'incall') toggleKeypad(); else api.show_main('dtmf'); return; }
   if (a === 'hide') { api.hide_incall(); return; }
   if (a === 'save') { api.show_main('new:' + P.number); return close(); }

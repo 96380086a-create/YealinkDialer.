@@ -392,8 +392,12 @@
       <div class="btns">
         <button class="btn primary" onclick="saveSettings(true)">שמור</button>
         <button class="btn" onclick="testConn()">בדיקת חיבור</button>
+        <button class="btn" onclick="findPhone()"><span data-icon="search" class="ic-inline"></span> חפש את הטלפון ברשת</button>
       </div>
       <div class="note" id="connNote"></div>
+      <div id="phoneFound"></div>
+      <label class="switch"><div>חיפוש אוטומטי כשהכתובת משתנה<small>למשל אחרי הפסקת חשמל, כשהטלפון מקבל כתובת חדשה</small></div><span class="tg"><input type="checkbox" id="s_auto_find_phone"><span></span></span></label>
+      <div class="sub" id="phoneModel" style="font-size:12px;color:var(--muted)"></div>
     </div>
 
     <div class="card">
@@ -1002,7 +1006,7 @@ async function clearHistory() { if (confirm('לנקות את כל היסטורי
 
 /* ---------- הגדרות ---------- */
 const TXT = ['phone_ip', 'username', 'password', 'hotkey', 'prefix', 'event_port', 'strip_suffix'];
-const CHK = ['https', 'clipboard_watch', 'confirm', 'incoming_popup', 'auto_update', 'ring_enable', 'incall_popup', 'strip_suffix_enable'];
+const CHK = ['https', 'clipboard_watch', 'confirm', 'incoming_popup', 'auto_update', 'ring_enable', 'incall_popup', 'strip_suffix_enable', 'auto_find_phone'];
 const KEYN = ['hangup', 'answer', 'reject', 'mute', 'hold', 'star', 'pound', 'swap'];
 async function renderGroupSettings() {
   await loadGroups();
@@ -1042,6 +1046,7 @@ async function fillSettings(keepInputs) {
   }
   CHK.forEach(k => $('s_' + k).checked = !!c[k]);
   $('s_autostart').checked = !!S.autostart;
+  $('phoneModel').textContent = S.phone_model ? `טלפון מזוהה: ${S.phone_model}` : '';
   $('suffixField').style.opacity = $('s_strip_suffix_enable').checked ? 1 : .5;
   $('ringName').textContent = c.ring_file ? 'נבחר קובץ משלך' : '';
   $('ringReset').style.display = c.ring_file ? '' : 'none';
@@ -1085,6 +1090,25 @@ async function testConn() {
   if (r.ok && !r.warn) note('connNote', 'ok', '✓ הטלפון מחובר והסיסמה נכונה.');
   else if (r.ok) note('connNote', 'err', '⚠ ' + esc(r.warn));
   else note('connNote', 'err', '✕ ' + esc(r.error));
+}
+async function findPhone() {
+  note('connNote', 'info', 'מחפש טלפוני Yealink ברשת... (עד חצי דקה)');
+  $('phoneFound').innerHTML = '';
+  const r = await api.find_phone();
+  if (r.busy) { note('connNote', 'info', 'חיפוש כבר מתבצע, נסה שוב בעוד רגע.'); return; }
+  if (r.ok) {
+    note('connNote', 'ok', `✓ הטלפון נמצא בכתובת ${esc(r.phone.ip)}${r.phone.model ? ' (' + esc(r.phone.model) + ')' : ''}. הכתובת עודכנה, והטלפון הוגדר לדווח למחשב.`);
+    S = await api.get_state(); fillSettings(); loadState(); return;
+  }
+  const f = r.found || [];
+  if (!f.length) { note('connNote', 'err', '✕ לא נמצא טלפון Yealink ברשת. בדוק שהטלפון דולק ומחובר בכבל.'); return; }
+  note('connNote', 'info', f.length > 1 ? `נמצאו ${f.length} טלפונים. בחר את הטלפון שלך (הכתובת שלו מופיעה בלחיצה על OK בטלפון):` : 'נמצא טלפון אחד:');
+  $('phoneFound').innerHTML = f.map((p, i) => `<div class="urlrow"><span class="lbl">${esc(p.model || 'Yealink')}</span>
+    <code>${esc(p.ip)}${p.https ? ' (https)' : ''}</code><button class="btn sm primary" data-i="${i}">זה הטלפון שלי</button></div>`).join('');
+  $('phoneFound').querySelectorAll('[data-i]').forEach(b => b.onclick = async () => {
+    S = await api.use_phone(f[+b.dataset.i]); $('phoneFound').innerHTML = '';
+    note('connNote', 'ok', '✓ הכתובת עודכנה, והטלפון הוגדר לדווח למחשב.'); fillSettings(); loadState();
+  });
 }
 async function setupEvents() {
   await api.save_settings(collect());
