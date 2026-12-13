@@ -43,7 +43,7 @@ except Exception as _e:  # pragma: no cover
     webview = None
     _WEBVIEW_ERR = repr(_e)
 
-APP_VERSION = "2.8.0"
+APP_VERSION = "2.9.0"
 APP_NAME = "YealinkDialer"
 APP_TITLE = "חייגן Yealink"
 REPO = "96380086a-create/YealinkDialer."
@@ -845,6 +845,122 @@ def local_ip_towards(ip):
             return "127.0.0.1"
 
 
+_NET_CACHE = {"ts": 0, "data": None}
+
+
+def net_interfaces(max_age=60):
+    """כתובות IPv4 של המחשב עם סוג החיבור (כבל / Wi-Fi) וסוג הרשת (ציבורית/פרטית/דומיין).
+    [{ip, kind: wired|wifi|other, name, category: Public|Private|DomainAuthenticated|''}]"""
+    now = time.time()
+    if _NET_CACHE["data"] is not None and now - _NET_CACHE["ts"] < max_age:
+        return _NET_CACHE["data"]
+    out = []
+    if IS_WIN:
+        ps = ("$ErrorActionPreference='SilentlyContinue';"
+              "$cat=@{}; Get-NetConnectionProfile | % { $cat[[int]$_.InterfaceIndex]=[string]$_.NetworkCategory };"
+              "Get-NetIPAddress -AddressFamily IPv4 | ? { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' } | % {"
+              " $a=Get-NetAdapter -InterfaceIndex $_.InterfaceIndex;"
+              " if ($a -and $a.Status -eq 'Up') { '{0}|{1}|{2}|{3}' -f $_.IPAddress,$a.PhysicalMediaType,$cat[[int]$_.InterfaceIndex],$a.Name } }")
+        try:
+            r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
+                               capture_output=True, text=True, timeout=20, creationflags=0x08000000,
+                               encoding="utf-8", errors="replace")
+            for line in r.stdout.splitlines():
+                parts = line.strip().split("|")
+                if len(parts) < 4 or not re.match(r"^\d+\.\d+\.\d+\.\d+$", parts[0]):
+                    continue
+                media = parts[1].lower()
+                name = parts[3]
+                kind = "wifi" if ("802.11" in media or "wireless" in media or "wi-fi" in name.lower()) else \
+                    ("wired" if "802.3" in media else "other")
+                out.append({"ip": parts[0], "kind": kind, "category": parts[2], "name": name})
+        except Exception as e:
+            log.info("net_interfaces failed: %s", e)
+    if not out:
+        try:
+            ips = {a[4][0] for a in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)}
+        except Exception:
+            ips = set()
+        ips.add(local_ip_towards("8.8.8.8"))
+        out = [{"ip": i, "kind": "other", "category": "", "name": ""} for i in sorted(ips)
+               if not i.startswith("127.") and not i.startswith("169.254.")]
+    _NET_CACHE.update(ts=now, data=out)
+    return out
+
+
+def same_subnet(a, b):
+    try:
+        return a.split(":")[0].rsplit(".", 1)[0] == b.split(":")[0].rsplit(".", 1)[0]
+    except Exception:
+        return False
+
+
+def choose_pc_ip(phone_ip, current="", ifaces=None):
+    """כתובת המחשב שאליה הטלפון ידווח. יציבה: לא מחליפים בלי סיבה.
+    1) אם הכתובת הנוכחית עדיין של המחשב ובאותה רשת עם הטלפון, ולא קיים חיבור בכבל טוב יותר - נשארים.
+    2) מעדיפים חיבור בכבל באותה רשת עם הטלפון.
+    3) אחרת - הכתובת שדרכה Windows מגיע לטלפון."""
+    ifaces = net_interfaces() if ifaces is None else ifaces
+    phone = (phone_ip or "").split(":")[0]
+    near = [i for i in ifaces if not phone or same_subnet(i["ip"], phone)]
+    cur = next((i for i in near if i["ip"] == current), None)
+    wired = [i for i in near if i["kind"] == "wired"]
+    if cur and (cur["kind"] == "wired" or not wired):
+        return current
+    if wired:
+        return wired[0]["ip"]
+    if cur:
+        return current
+    if near:
+        route = local_ip_towards(phone or "8.8.8.8")
+        return route if any(i["ip"] == route for i in near) else near[0]["ip"]
+    return local_ip_towards(phone or "8.8.8.8")
+
+
+FW_RULE = "YealinkDialer events"
+
+
+def firewall_rule_ok(port):
+    if not IS_WIN:
+        return True
+    try:
+        r = subprocess.run(["netsh", "advfirewall", "firewall", "show", "rule", f"name={FW_RULE}", "verbose"],
+                           capture_output=True, text=True, timeout=10, creationflags=0x08000000,
+                           errors="replace")
+        return r.returncode == 0 and str(port) in r.stdout
+    except Exception:
+        return False
+
+
+def fix_firewall(port):
+    """פותח את פורט הדיווחים בחומת האש לכל סוגי הרשתות (מבקש אישור מנהל פעם אחת)."""
+    if not IS_WIN:
+        return {"ok": True}
+    args = (f'/c netsh advfirewall firewall delete rule name="{FW_RULE}" >nul 2>&1 & '
+            f'netsh advfirewall firewall add rule name="{FW_RULE}" dir=in action=allow protocol=TCP '
+            f'localport={int(port)} profile=any')
+    try:
+        class SEI(ctypes.Structure):
+            _fields_ = [("cbSize", ctypes.c_ulong), ("fMask", ctypes.c_ulong), ("hwnd", ctypes.c_void_p),
+                        ("lpVerb", ctypes.c_wchar_p), ("lpFile", ctypes.c_wchar_p), ("lpParameters", ctypes.c_wchar_p),
+                        ("lpDirectory", ctypes.c_wchar_p), ("nShow", ctypes.c_int), ("hInstApp", ctypes.c_void_p),
+                        ("lpIDList", ctypes.c_void_p), ("lpClass", ctypes.c_wchar_p), ("hkeyClass", ctypes.c_void_p),
+                        ("dwHotKey", ctypes.c_ulong), ("hIcon", ctypes.c_void_p), ("hProcess", ctypes.c_void_p)]
+        sei = SEI()
+        sei.cbSize = ctypes.sizeof(SEI)
+        sei.fMask = 0x40   # SEE_MASK_NOCLOSEPROCESS
+        sei.lpVerb, sei.lpFile, sei.lpParameters, sei.nShow = "runas", "cmd.exe", args, 0
+        if not ctypes.windll.shell32.ShellExecuteExW(ctypes.byref(sei)):
+            return {"ok": False, "error": "לא אושרה הרשאת מנהל."}
+        ctypes.windll.kernel32.WaitForSingleObject(ctypes.c_void_p(sei.hProcess), 20000)
+        ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(sei.hProcess))
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+    ok = firewall_rule_ok(port)
+    log.info("firewall fix: %s", ok)
+    return {"ok": ok, "error": "" if ok else "הכלל לא נוסף. ייתכן שחומת אש של תוכנה אחרת (אנטי-וירוס) מנהלת את המחשב."}
+
+
 # ============================================================================
 # Windows
 # ============================================================================
@@ -1432,12 +1548,25 @@ class EventServer(threading.Thread):
         self.sock.bind(("0.0.0.0", port))
         self.sock.listen(20)
 
+        self.stopped = False
+        self.last_accept = time.time()
+
+    def stop(self):
+        self.stopped = True
+        try:
+            self.sock.close()
+        except Exception:
+            pass
+
     def run(self):
-        while True:
+        while not self.stopped:
             try:
                 conn, addr = self.sock.accept()
+                self.last_accept = time.time()
                 threading.Thread(target=self._serve, args=(conn, addr), daemon=True).start()
             except Exception:
+                if self.stopped:
+                    break
                 time.sleep(0.2)
 
     def _serve(self, conn, addr):
@@ -1461,7 +1590,7 @@ class EventServer(threading.Thread):
                 conn.close()
             except Exception:
                 pass
-        if path:
+        if path and not path.startswith("/health"):
             try:
                 self.handler(path, addr[0])
             except Exception:
@@ -1589,6 +1718,15 @@ class Api:
     def find_phone(self):
         r = self._app.find_phone(interactive=True)
         return r
+
+    def run_diagnostics(self):
+        return self._app.run_diagnostics()
+
+    def diag_fix(self, action):
+        return self._app.diag_fix(action)
+
+    def fix_firewall(self):
+        return self._app.diag_fix("fix_firewall")
 
     def use_phone(self, info):
         self._app.apply_phone_ip(info, announce=True)
@@ -1906,6 +2044,7 @@ class App:
         threading.Thread(target=self.clipboard_loop, daemon=True).start()
         threading.Thread(target=self.status_loop, daemon=True).start()
         threading.Thread(target=self.watchdog_loop, daemon=True).start()
+        threading.Thread(target=self.monitor_loop, daemon=True).start()
         if self.cfg.get("auto_update") and getattr(sys, "frozen", False) and not self.selftest:
             threading.Thread(target=lambda: (time.sleep(20), self.check_update()), daemon=True).start()
         if not self.cfg.get("phone_ip") and not self.selftest:
@@ -1955,8 +2094,17 @@ class App:
         os._exit(0)
 
     # ------------------------------------------------------------------ state
+    def events_ip(self):
+        """כתובת המחשב שאליה הטלפון מדווח (יציבה, מעדיפה כבל)."""
+        return choose_pc_ip(self.cfg.get("phone_ip"), self.cfg.get("events_pc_ip") or "")
+
+    def own_ips(self):
+        ips = {i["ip"] for i in net_interfaces()}
+        ips.update({"127.0.0.1", local_ip_towards(self.cfg.get("phone_ip"))})
+        return ips
+
     def event_urls(self):
-        ip = local_ip_towards(self.cfg.get("phone_ip"))
+        ip = self.events_ip()
         port = self.cfg.get("event_port", 47652)
         return {e: f"http://{ip}:{port}/yl/{e}/$call_id/$remote/$display_remote" for e in EVENTS}
 
@@ -1964,7 +2112,7 @@ class App:
         c = dict(self.cfg)
         return {
             "cfg": c, "version": APP_VERSION, "autostart": get_autostart(),
-            "pc_ip": local_ip_towards(self.cfg.get("phone_ip")),
+            "pc_ip": self.events_ip(),
             "event_urls": self.event_urls(), "event_labels": EVENT_LABELS,
             "event_error": self.event_error,
             "connected": self.connected, "active_call": self.active_call, "calls": self.calls_view(),
@@ -2300,10 +2448,10 @@ class App:
         """אם כתובת המחשב השתנתה מאז שהוגדרו הדיווחים - מעדכן את הטלפון."""
         if not self.cfg.get("events_pc_ip") and not force:
             return
-        pc = local_ip_towards(self.cfg.get("phone_ip"))
+        pc = self.events_ip()
         if force or pc != self.cfg.get("events_pc_ip"):
             r = self.setup_phone_events()
-            log.info("auto events setup (pc ip %s): %s", pc, r)
+            log.info("auto events setup (pc ip %s, was %s): %s", pc, self.cfg.get("events_pc_ip"), r)
 
     def status_loop(self):
         last_scan = 0
@@ -2334,6 +2482,223 @@ class App:
                     self.connected = ok
                     self.refresh_ui("status")
             time.sleep(45)
+
+    def _adopt_source(self, src):
+        """דיווח הגיע מכתובת אחרת: אם זה הטלפון שלנו (לפי MAC) שקיבל כתובת חדשה - מאמצים אותה."""
+        cache = self.__dict__.setdefault("_src_cache", {})
+        hit = cache.get(src)
+        if hit and time.time() - hit[0] < 300:
+            return hit[1]
+        phone_ip = (self.cfg.get("phone_ip") or "").split(":")[0]
+        ok = False
+        mac = ""
+        if not phone_ip or same_subnet(src, phone_ip):
+            mac = (getattr(self, "_mac_lookup", None) or mac_for_ip)(src)
+            want = self.cfg.get("phone_mac")
+            if want:
+                ok = bool(mac) and mac == want
+            else:
+                ok = bool(probe_phone(src, timeout=2)) and not probe_phone(phone_ip, timeout=2)
+        cache[src] = (time.time(), ok)
+        if ok:
+            log.info("phone moved: %s -> %s (mac %s)", phone_ip, src, mac)
+            info = {"ip": src, "https": bool(self.cfg.get("https")), "mac": mac or self.cfg.get("phone_mac", "")}
+            if self.selftest:
+                self.cfg["phone_ip"] = src
+            else:
+                threading.Thread(target=self.apply_phone_ip, args=(info, True), daemon=True).start()
+        return ok
+
+    # ------------------------------------------------------------------ health / sleep
+    def restart_event_server(self, reason=""):
+        with self.__dict__.setdefault("_srv_lock", threading.Lock()):
+            old = getattr(self, "event_server", None)
+            if old:
+                old.stop()
+                time.sleep(0.5)
+            for attempt in range(6):
+                try:
+                    self.event_server = EventServer(int(self.cfg.get("event_port", 47652)), self.on_phone_event)
+                    self.event_server.start()
+                    self.event_error = ""
+                    log.info("event server restarted (%s)", reason)
+                    return True
+                except Exception as e:
+                    self.event_error = f"לא ניתן להאזין לפורט {self.cfg.get('event_port')}: {e}"
+                    time.sleep(2)
+            log.info("event server restart failed: %s", self.event_error)
+            return False
+
+    def event_server_ok(self):
+        srv = getattr(self, "event_server", None)
+        if not srv or not srv.is_alive() or srv.stopped:
+            return False
+        try:
+            with socket.create_connection(("127.0.0.1", int(self.cfg.get("event_port", 47652))), timeout=3) as c:
+                c.settimeout(3)
+                c.sendall(b"GET /health HTTP/1.0\r\n\r\n")
+                return c.recv(64).startswith(b"HTTP/1.1 200")
+        except Exception:
+            return False
+
+    def on_resume(self, gap):
+        """המחשב חזר משינה: מחכים לרשת, מפעילים מחדש את ההאזנה, בודקים טלפון וכתובות."""
+        self.last_resume = time.time()
+        log.info("resume detected (asleep ~%d min) - rechecking", gap // 60)
+        phone_ip = (self.cfg.get("phone_ip") or "").split(":")[0]
+        for _ in range(24):                 # עד 2 דקות לחזרת הרשת
+            ifs = net_interfaces(max_age=0)
+            if any(not phone_ip or same_subnet(i["ip"], phone_ip) for i in ifs):
+                break
+            time.sleep(5)
+        time.sleep(3)
+        net_interfaces(max_age=0)
+        self.restart_event_server("resume")
+        ok = False
+        try:
+            ok = self.check_phone()
+            if not ok and self.cfg.get("auto_find_phone", True):
+                ok = self.find_phone().get("ok", False)
+            if ok:
+                self.ensure_events_target()
+        except Exception as e:
+            log.info("resume check failed: %s", e)
+        self.connected = ok
+        log.info("after resume: phone ok=%s, events to %s, ips %s", ok, self.cfg.get("events_pc_ip"),
+                 [i["ip"] + "/" + i["kind"] for i in net_interfaces()])
+        self.refresh_ui("status")
+        self.refresh_ui("settings")
+
+    def monitor_loop(self):
+        """כל 5 שניות: זיהוי חזרה משינה. כל דקה: בדיקת רכיב ההאזנה. כל 30 דקות: שורת 'חי' ביומן."""
+        last = time.time()
+        last_health = time.time()
+        last_beat = 0
+        while True:
+            time.sleep(5)
+            now = time.time()
+            gap = now - last
+            last = now
+            try:
+                if gap > 40:
+                    self.on_resume(int(gap))
+                    last = last_health = time.time()
+                    continue
+                if now - last_health > 60:
+                    last_health = now
+                    net_interfaces(max_age=0)
+                    if not self.event_server_ok():
+                        log.info("event server not responding - restarting")
+                        self.restart_event_server("health")
+                if now - last_beat > 1800:
+                    last_beat = now
+                    le = self.last_event or {}
+                    ago = f"{int((now - le['ts']) / 60)}m" if le.get("ts") else "never"
+                    log.info("heartbeat: phone %s ok=%s, events to %s, pc %s, last event %s",
+                             self.cfg.get("phone_ip"), self.connected, self.cfg.get("events_pc_ip"),
+                             [i["ip"] + "/" + i["kind"] for i in net_interfaces()], ago)
+            except Exception as e:
+                log.info("monitor error: %s", e)
+
+    # ------------------------------------------------------------------ diagnostics
+    def run_diagnostics(self):
+        port = int(self.cfg.get("event_port", 47652))
+        checks = []
+
+        def add(key, title, status, detail, fix="", fix_label=""):
+            checks.append({"key": key, "title": title, "status": status, "detail": detail,
+                           "fix": fix, "fix_label": fix_label})
+
+        ip = (self.cfg.get("phone_ip") or "").strip()
+        phone_ok = False
+        if not ip:
+            add("phone", "כתובת הטלפון", "err", "לא הוגדרה כתובת לטלפון.", "find_phone", "חפש את הטלפון")
+        else:
+            info = probe_phone(ip, timeout=3)
+            mac = mac_for_ip(ip) if info else ""
+            want = self.cfg.get("phone_mac")
+            if not info:
+                add("phone", "כתובת הטלפון", "err", f"בכתובת {ip} לא עונה טלפון Yealink.", "find_phone", "חפש את הטלפון")
+            elif want and mac and mac != want:
+                add("phone", "כתובת הטלפון", "err", f"בכתובת {ip} עונה טלפון אחר (לא שלך).", "find_phone", "חפש את הטלפון")
+            else:
+                phone_ok = True
+                add("phone", "כתובת הטלפון", "ok", f"הטלפון עונה בכתובת {ip}" + (f" ({info.get('model')})" if info.get("model") else "") + ".")
+        if phone_ok:
+            try:
+                r = YealinkPhone(self.cfg).key("phonecfg=get[]")
+                if r.status_code == 401:
+                    add("auth", "שם משתמש וסיסמה", "err", explain_error(r), "settings", "פתח הגדרות")
+                elif r.status_code == 403:
+                    add("auth", "שליטה מרחוק", "warn", explain_error(r), "setup_events", "הגדר בטלפון")
+                else:
+                    add("auth", "שם משתמש וסיסמה", "ok", "הטלפון מקבל פקודות מהמחשב.")
+            except Exception as e:
+                add("auth", "שם משתמש וסיסמה", "err", explain_error(e))
+        srv = self.event_server_ok()
+        add("server", "האזנה לדיווחים מהטלפון", "ok" if srv else "err",
+            f"התוכנה מאזינה בפורט {port}." if srv else (self.event_error or f"התוכנה לא מאזינה בפורט {port}."),
+            "" if srv else "restart_server", "" if srv else "הפעל מחדש")
+        ifs = net_interfaces(max_age=0)
+        near = [i for i in ifs if not ip or same_subnet(i["ip"], ip)]
+        kinds = {"wired": "כבל", "wifi": "Wi-Fi", "other": "חיבור"}
+        desc = ", ".join(f"{kinds[i['kind']]} {i['ip']}" for i in near) or "אין"
+        if not near:
+            add("net", "חיבור המחשב לרשת", "err", "המחשב לא מחובר לרשת של הטלפון.")
+        elif len(near) > 1:
+            add("net", "חיבור המחשב לרשת", "warn",
+                f"המחשב מחובר לרשת הטלפון בכמה חיבורים: {desc}. התוכנה תעדיף את החיבור בכבל ולא תחליף אותו בלי סיבה.")
+        else:
+            add("net", "חיבור המחשב לרשת", "ok", f"מחובר: {desc}.")
+        target = self.events_ip()
+        cur = self.cfg.get("events_pc_ip") or ""
+        if not cur:
+            add("target", "לאן הטלפון מדווח", "err", "הטלפון עוד לא הוגדר לדווח למחשב.", "setup_events", "הגדר בטלפון")
+        elif cur != target:
+            add("target", "לאן הטלפון מדווח", "err",
+                f"הטלפון מדווח לכתובת {cur}, אבל הכתובת הנכונה של המחשב היא {target}.", "setup_events", "עדכן בטלפון")
+        else:
+            add("target", "לאן הטלפון מדווח", "ok", f"הטלפון מדווח לכתובת {cur}.")
+        if IS_WIN:
+            fw = firewall_rule_ok(port)
+            add("firewall", "חומת אש", "ok" if fw else "warn",
+                "הפורט פתוח לכל סוגי הרשתות." if fw else
+                "לא נמצא אישור קבוע בחומת האש. ייתכן שדיווחים נחסמים, במיוחד ברשת שמוגדרת \"ציבורית\".",
+                "" if fw else "fix_firewall", "" if fw else "תקן חומת אש")
+            tgt = next((i for i in ifs if i["ip"] == target), None)
+            if tgt and tgt.get("category") == "Public":
+                add("profile", "סוג הרשת", "ok" if fw else "warn",
+                    "Windows מגדיר את הרשת כ\"ציבורית\"." + (" זה בסדר, כי הפורט פתוח לכל הרשתות." if fw else " ברשת כזו חומת האש חוסמת חיבורים נכנסים."),
+                    "" if fw else "fix_firewall", "" if fw else "תקן חומת אש")
+        le = self.last_event or {}
+        if le.get("ts") and le.get("from_phone"):
+            mins = int((time.time() - le["ts"]) / 60)
+            add("last", "דיווח אחרון מהטלפון", "ok" if mins < 24 * 60 else "info",
+                "לפני פחות מדקה." if mins < 1 else (f"לפני {mins} דקות." if mins < 120 else f"לפני {mins // 60} שעות."))
+        else:
+            add("last", "דיווח אחרון מהטלפון", "info", "מאז שהתוכנה הופעלה לא התקבל דיווח. התקשר לטלפון מנייד כדי לבדוק.")
+        lr = getattr(self, "last_resume", 0)
+        if lr:
+            add("resume", "חזרה משינה", "ok", f"בפעם האחרונה התוכנה זיהתה חזרה משינה ב-{time.strftime('%H:%M', time.localtime(lr))} ובדקה מחדש את החיבור.")
+        bad = sum(1 for c in checks if c["status"] == "err")
+        warn = sum(1 for c in checks if c["status"] == "warn")
+        log.info("diagnostics: %s", [(c["key"], c["status"]) for c in checks])
+        return {"checks": checks, "errors": bad, "warnings": warn, "ts": time.time()}
+
+    def diag_fix(self, action):
+        port = int(self.cfg.get("event_port", 47652))
+        if action == "find_phone":
+            r = self.find_phone(interactive=True)
+            if not r.get("ok"):
+                return {"ok": False, "error": "הטלפון לא נמצא אוטומטית. בהגדרות לחץ \"חפש את הטלפון ברשת\"."}
+            return {"ok": True}
+        if action == "setup_events":
+            return self.setup_phone_events()
+        if action == "restart_server":
+            return {"ok": self.restart_event_server("manual"), "error": self.event_error}
+        if action == "fix_firewall":
+            return fix_firewall(port)
+        return {"ok": False, "error": "פעולה לא מוכרת"}
 
     # ------------------------------------------------------------------ dialing
     def dial(self, number):
@@ -2516,11 +2881,13 @@ class App:
 
     def on_phone_event(self, path, src_ip):
         phone_ip = (self.cfg.get("phone_ip") or "").split(":")[0]
-        mine = {"127.0.0.1", local_ip_towards(phone_ip)}
         log.info("event from %s: %s", src_ip, path)
-        if phone_ip and src_ip != phone_ip and src_ip not in mine and not self.selftest:
-            log.info("ignored event from unknown source %s", src_ip)
-            return
+        if phone_ip and src_ip != phone_ip and (not self.selftest or src_ip.startswith("10.99.")) \
+                and src_ip not in self.own_ips():
+            if not self._adopt_source(src_ip):
+                log.info("ignored event from unknown source %s", src_ip)
+                return
+            phone_ip = src_ip
         ev = parse_event_path(path)
         if not ev:
             return
@@ -2817,6 +3184,7 @@ class App:
         return None
 
     def setup_phone_events(self):
+        target = self.events_ip()
         urls = self.event_urls()
         items = [(EVENT_PARAMS[e], u) for e, u in urls.items()]
         items.append(("features.action_uri_limit_ip", "any"))
@@ -2827,7 +3195,7 @@ class App:
                 if r.status_code != 200:
                     return {"ok": False, "error": explain_error(r)}
                 time.sleep(0.4)
-            self.cfg["events_pc_ip"] = local_ip_towards(self.cfg.get("phone_ip"))
+            self.cfg["events_pc_ip"] = target
             save_config(self.cfg)
             return {"ok": True}
         except Exception as e:
@@ -3218,6 +3586,46 @@ class App:
             self.close_popup("toast")
             se = [split_ext("03-5653030,2,1"), split_ext("035653030 שלוחה 12"), split_ext("0501234567")]
             step("extension parsing", se == [("03-5653030", ",2,1"), ("035653030", ",12"), ("0501234567", "")], se)
+            # --- 2.9: כתובת מחשב יציבה
+            ifs = [{"ip": "192.168.10.12", "kind": "wifi", "category": "Public", "name": "Wi-Fi"},
+                   {"ip": "192.168.10.7", "kind": "wired", "category": "Private", "name": "Ethernet"}]
+            cp = [choose_pc_ip("192.168.10.5", "", ifs), choose_pc_ip("192.168.10.5", "192.168.10.12", ifs),
+                  choose_pc_ip("192.168.10.5", "192.168.10.7", ifs), choose_pc_ip("192.168.10.5", "192.168.10.12", ifs[:1]),
+                  choose_pc_ip("192.168.10.5", "192.168.10.99", ifs[:1])]
+            step("stable pc ip (prefers wired, no flapping)", cp == ["192.168.10.7", "192.168.10.7", "192.168.10.7",
+                                                                     "192.168.10.12", "192.168.10.12"], cp)
+            # --- 2.9: טלפון שעבר כתובת - מזוהה לפי MAC
+            saved = dict(self.cfg)
+            self.cfg.update(phone_ip="10.99.0.4", phone_mac="c4:fc:22:b3:a0:7e")
+            self._mac_lookup = lambda ip: {"10.99.0.5": "c4:fc:22:b3:a0:7e", "10.99.0.6": "c4:fc:22:8d:d4:41"}.get(ip, "")
+            self._src_cache = {}
+            other = self._adopt_source("10.99.0.6")
+            mine = self._adopt_source("10.99.0.5")
+            step("accepts own phone at new ip by MAC", mine and not other and self.cfg["phone_ip"] == "10.99.0.5",
+                 (mine, other, self.cfg["phone_ip"]))
+            self._mac_lookup = None
+            self.cfg.clear(); self.cfg.update(saved); save_config(self.cfg)
+            # --- 2.9: רכיב ההאזנה - בדיקה והפעלה מחדש
+            ok1 = self.event_server_ok()
+            ok2 = self.restart_event_server("selftest")
+            ok3 = self.event_server_ok()
+            n_before = len(self.store.history)
+            requests.get(f"http://127.0.0.1:{port}/yl/incoming/88/sip:0507777777@1.2.3.4/Test", timeout=5)
+            time.sleep(2)
+            requests.get(f"http://127.0.0.1:{port}/yl/terminated/88/sip:0507777777@1.2.3.4/Test", timeout=5)
+            time.sleep(3)
+            step("event server health + restart", ok1 and ok2 and ok3 and len(self.store.history) > n_before,
+                 (ok1, ok2, ok3, n_before, len(self.store.history)))
+            # --- 2.9: בדיקה מקיפה
+            d = self.run_diagnostics()
+            keys = [c["key"] for c in d["checks"]]
+            srv = next((c for c in d["checks"] if c["key"] == "server"), {})
+            step("diagnostics report", "phone" in keys and "target" in keys and srv.get("status") == "ok", d)
+            self.js("go('settings'); openDiag()")
+            time.sleep(6)
+            nrows = self.main_win.evaluate_js("document.querySelectorAll('#diagList .drow').length")
+            step("diagnostics window", int(nrows or 0) >= 4, nrows)
+            self.js("closeDiag()")
             res["ok"] = all(s["ok"] for s in res["steps"])
         except Exception as e:
             import traceback

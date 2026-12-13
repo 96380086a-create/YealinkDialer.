@@ -212,6 +212,17 @@
   .modal { background: var(--card); width: 100%; max-width: 460px; border-radius: 22px 22px 0 0; padding: 20px 18px 18px;
     box-shadow: 0 -10px 40px rgba(0,0,0,.2); animation: up .22s ease; max-height: 90%; overflow-y: auto; }
   .modal h2 { margin: 0 0 14px; font-size: 18px; }
+  .modal.diag { max-height: 86vh; overflow-y: auto; }
+  .drow { display: flex; gap: 10px; align-items: flex-start; padding: 10px 0; border-top: 1px solid var(--line); }
+  .drow:first-child { border-top: 0; }
+  .drow .st { flex: none; width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center;
+    font-size: 13px; font-weight: 700; color: #fff; margin-top: 1px; }
+  .drow .st.ok { background: #16a34a; } .drow .st.warn { background: #d97706; }
+  .drow .st.err { background: #dc2626; } .drow .st.info { background: #64748b; }
+  .drow .tx { flex: 1; min-width: 0; } .drow .tx b { display: block; font-size: 14px; }
+  .drow .tx span { font-size: 12.5px; color: var(--muted); line-height: 1.5; }
+  .drow .btn { flex: none; align-self: center; }
+  .diag-wait { padding: 26px 0; text-align: center; color: var(--muted); }
   .phone-line { display: flex; gap: 6px; margin-bottom: 6px; }
   .phone-line input { direction: ltr; text-align: right; }
 
@@ -410,7 +421,9 @@
       <label class="switch"><div>הסרת סיומת ממספרים<small>בכל מקום: נכנסות, יוצאות, היסטוריה וחיוג. למשל <span class="num">0501234567201</span> יוצג כ<span class="num">0501234567</span></small></div><span class="tg"><input type="checkbox" id="s_strip_suffix_enable"><span></span></span></label>
       <div class="field" id="suffixField"><label>הסיומת להסרה (כמה סיומות: מופרדות בפסיק)</label><input id="s_strip_suffix" class="ltr" placeholder="201"></div>
       <div class="btns"><button class="btn primary" onclick="setupEvents()">הגדר בטלפון אוטומטית</button>
-        <button class="btn" onclick="testPopup()">בדיקת חלון</button></div>
+        <button class="btn" onclick="testPopup()">בדיקת חלון</button>
+        <button class="btn" onclick="openDiag()"><span data-icon="search" class="ic-inline"></span> בדיקה מקיפה</button>
+        <button class="btn" id="fwBtn" onclick="fixFirewall()">תקן חומת אש</button></div>
       <div class="note" id="evNote"></div>
       <div class="note show info" id="lastEv"></div>
       <details>
@@ -550,6 +563,15 @@
     <div class="field" id="gmSelWrap"><label>קבוצה קיימת</label><select id="gmSel"></select></div>
     <div class="field"><label id="gmNewLbl">או קבוצה חדשה</label><input id="gmNew" placeholder="למשל: מחזור 11"></div>
     <div class="btns"><button class="btn primary" onclick="gModalOk()">אישור</button><button class="btn" onclick="gModalClose(null)">ביטול</button></div>
+  </div>
+</div>
+<div class="modal-bg" id="dModal" onclick="if(event.target===this)closeDiag()">
+  <div class="modal diag">
+    <h2>בדיקה מקיפה</h2>
+    <p class="sub" id="diagSum" style="margin:0 0 10px;color:var(--muted);font-size:13px"></p>
+    <div id="diagList"></div>
+    <div class="btns" style="margin-top:12px"><button class="btn primary" onclick="runDiag()">בדוק שוב</button>
+      <button class="btn" onclick="closeDiag()">סגור</button></div>
   </div>
 </div>
 <div id="snack"></div>
@@ -1090,6 +1112,34 @@ async function testConn() {
   if (r.ok && !r.warn) note('connNote', 'ok', '✓ הטלפון מחובר והסיסמה נכונה.');
   else if (r.ok) note('connNote', 'err', '⚠ ' + esc(r.warn));
   else note('connNote', 'err', '✕ ' + esc(r.error));
+}
+/* ---------- בדיקה מקיפה ---------- */
+const D_ICON = { ok: '✓', warn: '!', err: '✕', info: 'i' };
+function openDiag() { $('dModal').classList.add('show'); runDiag(); }
+function closeDiag() { $('dModal').classList.remove('show'); }
+async function runDiag() {
+  $('diagSum').textContent = '';
+  $('diagList').innerHTML = '<div class="diag-wait">בודק... (עד חצי דקה)</div>';
+  const d = await api.run_diagnostics();
+  $('diagSum').textContent = d.errors ? `נמצאו ${d.errors} בעיות${d.warnings ? ` ו-${d.warnings} אזהרות` : ''}. לחץ "תקן" ליד כל בעיה.`
+    : d.warnings ? `הכל עובד, עם ${d.warnings === 1 ? 'אזהרה אחת' : d.warnings + ' אזהרות'}.` : '✓ הכל תקין.';
+  $('diagList').innerHTML = d.checks.map(c => `<div class="drow"><div class="st ${c.status}">${D_ICON[c.status]}</div>
+    <div class="tx"><b>${esc(c.title)}</b><span>${esc(c.detail)}</span></div>
+    ${c.fix ? `<button class="btn sm ${c.status === 'err' ? 'primary' : ''}" data-fix="${c.fix}">${esc(c.fix_label || 'תקן')}</button>` : ''}</div>`).join('');
+  $('diagList').querySelectorAll('[data-fix]').forEach(b => b.onclick = () => diagFix(b.dataset.fix, b));
+}
+async function diagFix(action, btn) {
+  if (action === 'settings') { closeDiag(); return; }
+  btn.disabled = true; btn.textContent = 'מתקן...';
+  const r = await api.diag_fix(action);
+  if (r && r.ok === false && r.error) snack(r.error); else snack('בוצע');
+  loadState(); runDiag();
+}
+async function fixFirewall() {
+  note('evNote', 'info', 'Windows יבקש אישור מנהל. לחץ "כן".');
+  const r = await api.fix_firewall();
+  if (r.ok) note('evNote', 'ok', '✓ חומת האש מאפשרת עכשיו לטלפון לדווח למחשב בכל סוג רשת.');
+  else note('evNote', 'err', '✕ ' + esc(r.error || 'לא בוצע'));
 }
 async function findPhone() {
   note('connNote', 'info', 'מחפש טלפוני Yealink ברשת... (עד חצי דקה)');
