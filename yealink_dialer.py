@@ -43,7 +43,7 @@ except Exception as _e:  # pragma: no cover
     webview = None
     _WEBVIEW_ERR = repr(_e)
 
-APP_VERSION = "2.9.0"
+APP_VERSION = "2.9.1"
 APP_NAME = "YealinkDialer"
 APP_TITLE = "חייגן Yealink"
 REPO = "96380086a-create/YealinkDialer."
@@ -2147,11 +2147,21 @@ class App:
             pass
         self.js(f"window.go && go({json.dumps(tab)})")
 
-    def popup(self, slot, payload, height, focus=False):
+    def popup(self, slot, payload, height, focus=False, _try=0):
         """slot: 'toast' או 'call'. payload נשלף מה-JS דרך get_popup."""
         if webview is None:
             return
+        meta_all = self.__dict__.setdefault("_popup_meta", {})
         with self.popup_lock:
+            m = meta_all.get(slot)
+            if _try == 0 and m and not m["loaded"] and slot in self.popups and time.time() - m["created"] < 4:
+                # חלון שעוד נטען (למשל הרבה דיווחים בבת אחת): רק מחליפים את התוכן, בלי חלון חדש
+                cur = self.popup_payloads.get(slot, {})
+                self.popup_payloads[slot] = dict(payload, slot=slot, theme=cur.get("theme"), accent=cur.get("accent"),
+                                                 answer_style=cur.get("answer_style"), _h=cur.get("_h", height),
+                                                 pid=cur.get("pid"))
+                m["raw"] = (dict(payload), height, focus)
+                return
             self.close_popup(slot)
             payload = dict(payload, slot=slot, theme=self.cfg.get("theme", "auto"),
                            accent=self.cfg.get("accent", "blue"), answer_style=self.cfg.get("answer_style", "buttons"))
@@ -2173,9 +2183,52 @@ class App:
                     kwargs.pop(k, None)
                 w = webview.create_window(kwargs_title, **kwargs)
             title = kwargs_title
-            w.events.loaded += lambda: (self._place(slot), self.js(f"render({json.dumps(slot)})", w))
+            meta = {"pid": payload["pid"], "created": time.time(), "loaded": False, "tries": _try,
+                    "raw": (dict((k, v) for k, v in payload.items() if k not in ("slot", "theme", "accent", "answer_style", "_h", "pid")), height, focus)}
+            meta_all[slot] = meta
+
+            def _loaded(meta=meta, w=w):
+                meta["loaded"] = True
+                self._place(slot)
+                self.js(f"render({json.dumps(slot)})", w)
+                log.info("popup %s shown (%s)%s", slot, payload.get("type"), f" after retry {meta['tries']}" if meta["tries"] else "")
+            w.events.loaded += _loaded
             self.popups[slot] = w
             self.popup_titles[slot] = title
+            threading.Thread(target=self._popup_watch, args=(slot, meta), daemon=True).start()
+
+    def _popup_watch(self, slot, meta):
+        """אם החלון לא נטען תוך 7 שניות (תקלה ב-WebView2) - מנסים שוב, ואם לא - התראה של Windows."""
+        time.sleep(7)
+        if meta["loaded"] or self.__dict__.get("_popup_meta", {}).get(slot) is not meta:
+            return
+        payload, height, focus = meta["raw"]
+        log.info("popup %s failed to load (try %d)", slot, meta["tries"] + 1)
+        if meta["tries"] < 2:
+            try:
+                self.popup(slot, payload, height, focus, _try=meta["tries"] + 1)
+            except Exception as e:
+                log.info("popup retry error: %s", e)
+            return
+        self.close_popup(slot)
+        self.notify_fallback(payload)
+
+    def notify_fallback(self, payload):
+        t = payload.get("type")
+        if t in ("incoming", "waiting"):
+            title = "שיחה נכנסת"
+            msg = " · ".join(x for x in (payload.get("name"), payload.get("pretty") or pretty(payload.get("number", ""))) if x)
+        elif t == "incall":
+            return
+        else:
+            title = payload.get("title") or "חייגן"
+            msg = payload.get("message") or ""
+        try:
+            if self.tray:
+                self.tray.notify(msg or " ", title)
+                log.info("fallback notification shown: %s", title)
+        except Exception as e:
+            log.info("fallback notification failed: %s", e)
 
     def _popup_xy(self, slot, height):
         # הערכה בפיקסלים לוגיים; המיקום המדויק נקבע אחר כך ב-native_place
@@ -2448,10 +2501,13 @@ class App:
         """אם כתובת המחשב השתנתה מאז שהוגדרו הדיווחים - מעדכן את הטלפון."""
         if not self.cfg.get("events_pc_ip") and not force:
             return
+        if self.calls and not force:
+            return
         pc = self.events_ip()
         if force or pc != self.cfg.get("events_pc_ip"):
+            was = self.cfg.get("events_pc_ip")
             r = self.setup_phone_events()
-            log.info("auto events setup (pc ip %s, was %s): %s", pc, self.cfg.get("events_pc_ip"), r)
+            log.info("auto events setup (pc ip %s, was %s): %s", pc, was, r)
 
     def status_loop(self):
         last_scan = 0
@@ -2574,6 +2630,7 @@ class App:
         last = time.time()
         last_health = time.time()
         last_beat = 0
+        last_ips = None
         while True:
             time.sleep(5)
             now = time.time()
@@ -2586,10 +2643,22 @@ class App:
                     continue
                 if now - last_health > 60:
                     last_health = now
-                    net_interfaces(max_age=0)
+                    ips = sorted(i["ip"] for i in net_interfaces(max_age=0))
                     if not self.event_server_ok():
                         log.info("event server not responding - restarting")
                         self.restart_event_server("health")
+                    phone_ok = bool(self.connected) and bool(self.cfg.get("phone_ip"))
+                    if last_ips is not None and ips != last_ips and phone_ok:
+                        log.info("network changed %s -> %s", last_ips, ips)
+                        time.sleep(3)
+                        self.ensure_events_target(force=True)
+                    elif phone_ok and not self.calls and self.cfg.get("events_pc_ip") \
+                            and now - getattr(self, "events_pushed", 0) > 600:
+                        # לא סומכים על הזיכרון: פעם ב-10 דקות מוודאים שהטלפון מדווח לכתובת הנכונה
+                        r = self.setup_phone_events()
+                        if not r.get("ok"):
+                            log.info("periodic events re-setup failed: %s", r)
+                    last_ips = ips
                 if now - last_beat > 1800:
                     last_beat = now
                     le = self.last_event or {}
@@ -2658,7 +2727,10 @@ class App:
             add("target", "לאן הטלפון מדווח", "err",
                 f"הטלפון מדווח לכתובת {cur}, אבל הכתובת הנכונה של המחשב היא {target}.", "setup_events", "עדכן בטלפון")
         else:
-            add("target", "לאן הטלפון מדווח", "ok", f"הטלפון מדווח לכתובת {cur}.")
+            ep = getattr(self, "events_pushed", 0)
+            when = f" (נשלח לטלפון לאחרונה ב-{time.strftime('%H:%M', time.localtime(ep))})" if ep else ""
+            add("target", "לאן הטלפון מדווח", "ok", f"הטלפון מוגדר לדווח לכתובת {cur}{when}. התוכנה שולחת את זה לטלפון שוב כל 10 דקות.",
+                "setup_events", "שלח שוב לטלפון")
         if IS_WIN:
             fw = firewall_rule_ok(port)
             add("firewall", "חומת אש", "ok" if fw else "warn",
@@ -3196,6 +3268,7 @@ class App:
                     return {"ok": False, "error": explain_error(r)}
                 time.sleep(0.4)
             self.cfg["events_pc_ip"] = target
+            self.events_pushed = time.time()
             save_config(self.cfg)
             return {"ok": True}
         except Exception as e:
@@ -3362,6 +3435,8 @@ class App:
             w = self.popups.get("call")
             txt = w.evaluate_js("document.body.innerText") if w else ""
             step("incoming popup", w is not None and "בדיקה" in (txt or ""), txt)
+            pm = self.__dict__.get("_popup_meta", {}).get("call") or {}
+            step("popup load tracked", pm.get("loaded") is True, {k: v for k, v in pm.items() if k != "raw"})
             if IS_WIN:
                 u = ctypes.windll.user32
                 u.FindWindowW.restype = ctypes.c_void_p
