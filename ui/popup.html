@@ -96,7 +96,7 @@
   #dur { font-weight: 700; font-variant-numeric: tabular-nums; }
   .x2 { width: 26px; height: 26px; border: 0; border-radius: 8px; background: rgba(255,255,255,.14); color: #fff; cursor: pointer; display: grid; place-items: center; flex: none; align-self: flex-start; }
   .x2 svg { width: 14px; height: 14px; }
-  .ic-btns { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 10px; }
+  .ic-btns { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-top: 10px; }
   .cbtn { border: 0; border-radius: 12px; background: rgba(255,255,255,.16); color: #fff; cursor: pointer; padding: 7px 0 5px;
     display: flex; flex-direction: column; align-items: center; gap: 2px; font: inherit; transition: background .15s; }
   .cbtn:hover { background: rgba(255,255,255,.28); }
@@ -171,8 +171,6 @@ function incallHTML() {
       <button class="cbtn ${kpOpen ? 'on' : ''}" data-act="keypad" title="מקלדת שלוחות">${svg('keypad')}<small>שלוחות</small></button>
       <button class="cbtn" data-act="mute" title="השתק">${svg('micoff')}<small>השתק</small></button>
       <button class="cbtn" data-act="${P.held ? 'resume' : 'hold'}" title="${P.held ? 'החזר' : 'המתנה'}">${svg('pause')}<small>${P.held ? 'החזר' : 'המתנה'}</small></button>
-      <button class="cbtn" data-act="speaker" title="העבר לרמקול / בחזרה">${svg('speaker')}<small>רמקול</small></button>
-      <button class="cbtn" data-act="headset" title="העבר לאוזניות המחוברות לטלפון">${svg('headset')}<small>אוזניות</small></button>
       <button class="cbtn end" data-act="hangup" title="נתק">${svg('phoneoff')}<small>נתק</small></button>
     </div>
     ${o ? `<div class="ic-held"><span>⏸ בהמתנה: <b>${esc(o.name || o.pretty)}</b></span><button class="mini" data-act="swap">${svg('refresh')} החלף</button></div>` : ''}

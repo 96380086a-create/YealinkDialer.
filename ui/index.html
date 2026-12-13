@@ -522,8 +522,6 @@
           <div class="field"><label>כוכבית (*)</label><input id="k_star" class="ltr"></div>
           <div class="field"><label>סולמית (#)</label><input id="k_pound" class="ltr"></div>
           <div class="field"><label>החלפה בין שיחות</label><input id="k_swap" class="ltr"></div>
-          <div class="field"><label>רמקול</label><input id="k_speaker" class="ltr"></div>
-          <div class="field"><label>אוזניות</label><input id="k_headset" class="ltr"></div>
           <div class="field"><label>פורט אירועים</label><input id="s_event_port" class="ltr"></div>
         </div>
         <button class="btn" onclick="saveSettings()">שמור</button>
@@ -1031,7 +1029,7 @@ async function clearHistory() { if (confirm('לנקות את כל היסטורי
 /* ---------- הגדרות ---------- */
 const TXT = ['phone_ip', 'username', 'password', 'hotkey', 'prefix', 'event_port', 'strip_suffix'];
 const CHK = ['https', 'clipboard_watch', 'confirm', 'incoming_popup', 'auto_update', 'ring_enable', 'incall_popup', 'strip_suffix_enable', 'auto_find_phone'];
-const KEYN = ['hangup', 'answer', 'reject', 'mute', 'hold', 'star', 'pound', 'swap', 'speaker', 'headset'];
+const KEYN = ['hangup', 'answer', 'reject', 'mute', 'hold', 'star', 'pound', 'swap'];
 async function renderGroupSettings() {
   await loadGroups();
   const COLORS = ['#64748b', '#2563eb', '#16a34a', '#9333ea', '#ea580c', '#0891b2', '#db2777', '#ca8a04', '#4f46e5', '#dc2626'];
