@@ -43,7 +43,7 @@ except Exception as _e:  # pragma: no cover
     webview = None
     _WEBVIEW_ERR = repr(_e)
 
-APP_VERSION = "2.9.1"
+APP_VERSION = "2.9.2"
 APP_NAME = "YealinkDialer"
 APP_TITLE = "חייגן Yealink"
 REPO = "96380086a-create/YealinkDialer."
@@ -2628,9 +2628,17 @@ class App:
     def monitor_loop(self):
         """כל 5 שניות: זיהוי חזרה משינה. כל דקה: בדיקת רכיב ההאזנה. כל 30 דקות: שורת 'חי' ביומן."""
         last = time.time()
-        last_health = time.time()
+        last_health = time.time() - 30
         last_beat = 0
         last_ips = None
+        # בהפעלה: מחכים שהבדיקה הראשונה של הטלפון תסתיים ומיד מעדכנים אותו לאן לדווח
+        for _ in range(40):
+            if self.connected is not None:
+                break
+            time.sleep(1)
+        if self.connected and self.cfg.get("phone_ip") and self.cfg.get("events_pc_ip") and not self.selftest:
+            r = self.setup_phone_events()
+            log.info("startup events setup -> %s: %s", self.cfg.get("events_pc_ip"), r)
         while True:
             time.sleep(5)
             now = time.time()
@@ -2653,11 +2661,10 @@ class App:
                         time.sleep(3)
                         self.ensure_events_target(force=True)
                     elif phone_ok and not self.calls and self.cfg.get("events_pc_ip") \
-                            and now - getattr(self, "events_pushed", 0) > 600:
-                        # לא סומכים על הזיכרון: פעם ב-10 דקות מוודאים שהטלפון מדווח לכתובת הנכונה
+                            and now - getattr(self, "events_pushed", 0) > 115:
+                        # לא סומכים על הזיכרון: כל 2 דקות מוודאים שהטלפון מדווח לכתובת הנכונה
                         r = self.setup_phone_events()
-                        if not r.get("ok"):
-                            log.info("periodic events re-setup failed: %s", r)
+                        log.info("periodic events setup -> %s: %s", self.cfg.get("events_pc_ip"), "ok" if r.get("ok") else r)
                     last_ips = ips
                 if now - last_beat > 1800:
                     last_beat = now
@@ -2729,7 +2736,7 @@ class App:
         else:
             ep = getattr(self, "events_pushed", 0)
             when = f" (נשלח לטלפון לאחרונה ב-{time.strftime('%H:%M', time.localtime(ep))})" if ep else ""
-            add("target", "לאן הטלפון מדווח", "ok", f"הטלפון מוגדר לדווח לכתובת {cur}{when}. התוכנה שולחת את זה לטלפון שוב כל 10 דקות.",
+            add("target", "לאן הטלפון מדווח", "ok", f"הטלפון מוגדר לדווח לכתובת {cur}{when}. התוכנה שולחת את זה לטלפון שוב כל 2 דקות.",
                 "setup_events", "שלח שוב לטלפון")
         if IS_WIN:
             fw = firewall_rule_ok(port)
