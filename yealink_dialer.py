@@ -43,7 +43,7 @@ except Exception as _e:  # pragma: no cover
     webview = None
     _WEBVIEW_ERR = repr(_e)
 
-APP_VERSION = "2.9.2"
+APP_VERSION = "2.10.0"
 APP_NAME = "YealinkDialer"
 APP_TITLE = "חייגן Yealink"
 REPO = "96380086a-create/YealinkDialer."
@@ -103,7 +103,7 @@ DEFAULTS = {
     # שמות המקשים שנשלחים לטלפון (ניתן לשנות אם הקושחה שונה)
     "keys": {"hangup": "CALLEND", "answer": "OK", "reject": "X",
              "mute": "MUTE", "hold": "F_HOLD", "star": "STAR", "pound": "POUND",
-             "swap": "ASW:{held_id}"},
+             "swap": "ASW:{held_id}", "speaker": "SPEAKER", "headset": "HEADSET"},
 }
 
 EVENT_DEFS = [
@@ -3567,6 +3567,8 @@ class App:
             self.cfg.clear(); self.cfg.update(saved)
             step("dtmf send", r1.get("ok") and len(got) == 3 and got[0].endswith("key=1")
                  and got[1].endswith("key=STAR") and got[2].endswith("key=POUND"), (r1, got))
+            sk = [self.cfg["keys"].get("speaker"), self.cfg["keys"].get("headset")]
+            step("speaker/headset keys", sk == ["SPEAKER", "HEADSET"], sk)
             step("app has dtmf methods", hasattr(self, "_send_ext") and hasattr(self, "send_dtmf")
                  and not hasattr(self.api, "_send_ext"), "")
             c0 = dict(self.cfg, strip_suffix_enable=True, strip_suffix="201")
