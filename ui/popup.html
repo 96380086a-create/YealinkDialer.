@@ -89,6 +89,8 @@
   .incall { color: #fff; background: linear-gradient(140deg, #0f9f59, #0b7a6d); padding: 12px 12px 10px; }
   .incall.isheld { background: linear-gradient(140deg, #d97706, #b45309); }
   .ic-top { display: flex; align-items: center; gap: 10px; }
+  [data-drag] { cursor: grab; user-select: none; -webkit-user-select: none; }
+  body.dragging, body.dragging * { cursor: grabbing !important; }
   .ic-top .avatar { box-shadow: 0 0 0 2px rgba(255,255,255,.35); }
   .ic-top .who { flex: 1; min-width: 0; }
   .ic-top .who b { display: block; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -161,7 +163,7 @@ function incallHTML() {
   const o = P.other;
   const keys = ['1','2','3','4','5','6','7','8','9','*','0','#'];
   return `<div class="incall ${P.held ? 'isheld' : ''}">
-    <div class="ic-top">
+    <div class="ic-top" data-drag title="גרור כדי להזיז · לחיצה כפולה מחזירה לפינה">
       ${avatarHTML(P.name, P.number, true)}
       <div class="who"><b>${esc(P.name || P.pretty)}</b>
         <span>${P.held ? '⏸ בהמתנה · ' : ''}${P.name ? `<span class="num">${esc(P.pretty)}</span> · ` : ''}<span id="dur" class="num">0:00</span></span></div>
@@ -240,8 +242,8 @@ function incomingHTML() {
       </div>`;
   return `<div class="incoming in2">
     <button class="x" data-act="close" title="הסתר">${svg('x')}</button>
-    <div class="lbl"><i></i>שיחה נכנסת</div>
-    <div class="main"><div class="ring big">${avatarHTML(P.name, P.number)}</div>
+    <div class="lbl" data-drag title="גרור כדי להזיז · לחיצה כפולה מחזירה לפינה"><i></i>שיחה נכנסת</div>
+    <div class="main" data-drag><div class="ring big">${avatarHTML(P.name, P.number)}</div>
       <div class="who">${P.group ? `<div class="grp" style="--gc:${P.group_color || '#fff'}"><i></i>${esc(P.group)}</div>` : ''}<b>${esc(P.name || P.pretty || 'מספר חסוי')}</b>${P.name ? `<span class="pn">${esc(P.pretty)}</span>` : ''}
         ${P.note ? `<div class="note">${esc(P.note)}</div>` : (last ? `<div class="note dim">${esc(last)}</div>` : '')}</div></div>
     ${answer}</div>`;
@@ -269,8 +271,8 @@ function bindSlide() {
 function waitingHTML() {
   return `<div class="incoming waiting">
     <button class="x" data-act="close" title="הסתר">${svg('x')}</button>
-    <div class="lbl"><i></i>שיחה ממתינה · אתה בשיחה אחרת</div>
-    <div class="main"><div class="ring">${avatarHTML(P.name, P.number)}</div>
+    <div class="lbl" data-drag title="גרור כדי להזיז · לחיצה כפולה מחזירה לפינה"><i></i>שיחה ממתינה · אתה בשיחה אחרת</div>
+    <div class="main" data-drag><div class="ring">${avatarHTML(P.name, P.number)}</div>
       <div class="who"><b>${esc(P.name || P.pretty || 'מספר חסוי')}</b>${P.name ? `<span>${esc(P.pretty)}</span>` : ''}</div></div>
     <div class="btnrow">
       <button class="rb reject" data-act="reject" title="דחה את השיחה הממתינה">${svg('phoneoff')}דחה</button>
@@ -301,6 +303,43 @@ async function doAct(a) {
   if (P.type === 'incall') return;  // החלון יתעדכן/ייסגר לפי דיווח הטלפון
   if (['hangup', 'reject', 'answer', 'hangup_answer'].includes(a)) close();
 }
+/* ---------- גרירת החלון ---------- */
+(function () {
+  let st = null, busy = false, want = null;
+  const DPR = () => window.devicePixelRatio || 1;
+  function pump() {
+    if (busy || !want || !st) return;
+    const [dx, dy] = want; want = null; busy = true;
+    Promise.resolve(api.drag_move(P.slot, dx, dy)).finally(() => { busy = false; pump(); });
+  }
+  document.addEventListener('pointerdown', async e => {
+    const h = e.target.closest('[data-drag]');
+    if (!h || e.button !== 0 || e.target.closest('button, input, .slide, [data-act]')) return;
+    if (!P || P.slot !== 'call') return;
+    e.preventDefault();
+    st = { x: e.screenX, y: e.screenY, id: e.pointerId, moved: false, ready: false };
+    try { h.setPointerCapture(e.pointerId); } catch (_) {}
+    document.body.classList.add('dragging');
+    st.ready = await api.drag_begin(P.slot);
+  });
+  document.addEventListener('pointermove', e => {
+    if (!st || !st.ready) return;
+    const dx = e.screenX - st.x, dy = e.screenY - st.y;
+    if (!st.moved && Math.abs(dx) + Math.abs(dy) < 3) return;
+    st.moved = true; want = [Math.round(dx * DPR()), Math.round(dy * DPR())]; pump();
+  });
+  const end = () => {
+    if (!st) return;
+    const moved = st.moved; st = null; want = null;
+    document.body.classList.remove('dragging');
+    if (moved) setTimeout(() => api.drag_end(P.slot), 60);
+  };
+  document.addEventListener('pointerup', end);
+  document.addEventListener('pointercancel', end);
+  document.addEventListener('dblclick', e => {
+    if (e.target.closest('[data-drag]') && !e.target.closest('button, [data-act]') && P && P.slot === 'call') api.popup_home(P.slot);
+  });
+})();
 onApiReady(() => {});
 </script>
 </body>

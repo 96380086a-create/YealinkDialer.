@@ -43,7 +43,7 @@ except Exception as _e:  # pragma: no cover
     webview = None
     _WEBVIEW_ERR = repr(_e)
 
-APP_VERSION = "2.10.1"
+APP_VERSION = "2.11.0"
 APP_NAME = "YealinkDialer"
 APP_TITLE = "חייגן Yealink"
 REPO = "96380086a-create/YealinkDialer."
@@ -1052,7 +1052,54 @@ def system_scale():
         return 1.0
 
 
-def native_place(title, bottom_offset_phys=0, margin=14):
+def _find_hwnd(title, tries=20):
+    if not IS_WIN or not title:
+        return None
+    u = ctypes.windll.user32
+    u.FindWindowW.restype = ctypes.c_void_p
+    u.FindWindowW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p]
+    for _ in range(tries):
+        h = u.FindWindowW(None, title)
+        if h:
+            return h
+        time.sleep(0.05)
+    return None
+
+
+def native_rect(title):
+    hwnd = _find_hwnd(title, 1)
+    if not hwnd:
+        return None
+    r = _RECT()
+    ctypes.windll.user32.GetWindowRect(ctypes.c_void_p(hwnd), ctypes.byref(r))
+    return r.left, r.top, r.right - r.left, r.bottom - r.top
+
+
+def clamp_to_work_area(x, y, w, h):
+    """מוודא שהחלון נשאר בתוך המסך (גם במחשב עם כמה מסכים)."""
+    if IS_WIN:
+        try:
+            u = ctypes.windll.user32
+            vx, vy = u.GetSystemMetrics(76), u.GetSystemMetrics(77)
+            vw, vh = u.GetSystemMetrics(78), u.GetSystemMetrics(79)
+            if vw > 0 and vh > 0:
+                return (max(vx, min(x, vx + vw - w)), max(vy, min(y, vy + vh - h)))
+        except Exception:
+            pass
+    left, top, right, bottom = work_area_phys()
+    return max(left, min(x, right - w)), max(top, min(y, bottom - h))
+
+
+def native_move(title, x, y):
+    hwnd = _find_hwnd(title, 1)
+    if not hwnd:
+        return False
+    ctypes.windll.user32.SetWindowPos(ctypes.c_void_p(hwnd), ctypes.c_void_p(-1), int(x), int(y), 0, 0,
+                                      0x0001 | 0x0010 | 0x0040)
+    return True
+
+
+def native_place(title, bottom_offset_phys=0, margin=14, pos=None):
     """ממקם חלון לפי כותרת בפינה הימנית-תחתונה, ומוריד אותו משורת המשימות.
     מחזיר את גובה החלון בפיקסלים פיזיים."""
     if not IS_WIN:
@@ -1090,6 +1137,8 @@ def native_place(title, bottom_offset_phys=0, margin=14):
     m = int(margin * system_scale())
     x = max(left, right - w - m)
     y = max(top, bottom - h - m - bottom_offset_phys)
+    if pos:
+        x, y = clamp_to_work_area(pos[0], pos[1], w, h)
     u.SetWindowPos(ctypes.c_void_p(hwnd), ctypes.c_void_p(-1), x, y, 0, 0, 0x0001 | 0x0010 | 0x0040)
     return h
 
@@ -1691,6 +1740,18 @@ class Api:
             return  # חלון ישן מנסה לסגור חלון חדש יותר
         self._app.close_popup(slot)
 
+    def drag_begin(self, slot):
+        return self._app.drag_begin(slot)
+
+    def drag_move(self, slot, dx, dy):
+        return self._app.drag_move(slot, dx, dy)
+
+    def drag_end(self, slot):
+        return self._app.drag_end(slot)
+
+    def popup_home(self, slot):
+        return self._app.popup_home(slot)
+
     def popup_fit(self, slot, height, pid=None):
         cur = self._app.popup_payloads.get(slot)
         if pid is not None and cur and cur.get("pid") != pid:
@@ -2246,13 +2307,41 @@ class App:
         offset = 0
         if slot == "toast" and "call" in self.popups:
             offset = self.popup_phys_h.get("call", 0) + int(12 * system_scale())
+        pos = getattr(self, "_drag_pos", None) if slot == "call" else None
         try:
-            h = native_place(title, offset)
+            h = native_place(title, offset, pos=pos)
             self.popup_phys_h[slot] = h
             if slot == "call" and "toast" in self.popups:
                 self._place("toast")
         except Exception as e:
             log.info("native_place failed: %s", e)
+
+    # ------------------------------------------------------------------ גרירת החלון הקטן
+    def drag_begin(self, slot):
+        r = native_rect(self.popup_titles.get(slot))
+        self._drag_origin = (slot, r) if r else None
+        return bool(r)
+
+    def drag_move(self, slot, dx, dy):
+        o = getattr(self, "_drag_origin", None)
+        if not o or o[0] != slot:
+            return False
+        x, y, w, h = o[1]
+        nx, ny = clamp_to_work_area(int(x + dx), int(y + dy), w, h)
+        return native_move(self.popup_titles.get(slot), nx, ny)
+
+    def drag_end(self, slot):
+        r = native_rect(self.popup_titles.get(slot))
+        self._drag_origin = None
+        if r and slot == "call":
+            self._drag_pos = (r[0], r[1])   # נשמר רק עד סוף השיחה הנוכחית
+        return True
+
+    def popup_home(self, slot):
+        if slot == "call":
+            self._drag_pos = None
+        self._place(slot)
+        return True
 
     def popup_fit(self, slot, height):
         try:
@@ -2274,6 +2363,8 @@ class App:
             self.popup_payloads.pop(slot, None)
             self.popup_titles.pop(slot, None)
             self.popup_phys_h.pop(slot, None)
+            if slot == "call" and not self.calls:
+                self._drag_pos = None   # שיחה חדשה תמיד נפתחת בפינה הרגילה
         if w is not None:
             try:
                 w.destroy()
@@ -3443,6 +3534,15 @@ class App:
             txt = w.evaluate_js("document.body.innerText") if w else ""
             step("incoming popup", w is not None and "בדיקה" in (txt or ""), txt)
             pm = self.__dict__.get("_popup_meta", {}).get("call") or {}
+            r0 = native_rect(self.popup_titles.get("call"))
+            self.drag_begin("call"); self.drag_move("call", -200, -150); self.drag_end("call")
+            time.sleep(0.3)
+            r1 = native_rect(self.popup_titles.get("call"))
+            pos_saved = self._drag_pos
+            self.popup_home("call"); time.sleep(0.3)
+            r2 = native_rect(self.popup_titles.get("call"))
+            step("popup drag + double-click home", bool(r0 and r1 and r2) and (r1[0], r1[1]) == (r0[0] - 200, r0[1] - 150)
+                 and (r2[0], r2[1]) == (r0[0], r0[1]) and pos_saved and self._drag_pos is None, (r0, r1, r2, pos_saved))
             step("popup load tracked", pm.get("loaded") is True, {k: v for k, v in pm.items() if k != "raw"})
             if IS_WIN:
                 u = ctypes.windll.user32
