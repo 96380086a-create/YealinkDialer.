@@ -4418,7 +4418,7 @@ class App:
             time.sleep(1.0)
             tm = self.main_win.evaluate_js("[...document.querySelectorAll('#ctxMenu .mi')].map(b => b.textContent.replace(/Ctrl.*/,'') + (b.disabled ? '-' : '+')).join('|')")
             self.js("hideMenu(); $('dialInput').value=''; onDialInput()")
-            step("text field right-click menu", tm == "גזור+|העתק+|הדבק+|בחר הכל+|הדבק וחייג+", tm)
+            step("text field right-click menu", tm == "גזור+|העתק+|הדבק+|בחר הכל+", tm)
             res["ok"] = all(s["ok"] for s in res["steps"])
         except Exception as e:
             import traceback

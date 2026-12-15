@@ -1060,9 +1060,6 @@ async function textMenu(e, f) {
     '-',
     { label: 'בחר הכל', icon: 'selall', key: 'Ctrl+A', disabled: !f.value, run: () => { f.focus(); f.select(); } },
   ];
-  if (f.id === 'dialInput' && clip.trim()) {
-    items.push('-', { label: 'הדבק וחייג', icon: 'phone', run: () => { f.value = clip.replace(/\r?\n/g, ' ').trim(); f.dispatchEvent(new Event('input', { bubbles: true })); dialNow(); } });
-  }
   showMenu(x, y, '', items);
 }
 
