@@ -14,6 +14,7 @@ import queue
 import socket
 import threading
 import subprocess
+import shutil
 import urllib.parse
 
 import requests
@@ -43,7 +44,7 @@ except Exception as _e:  # pragma: no cover
     webview = None
     _WEBVIEW_ERR = repr(_e)
 
-APP_VERSION = "2.11.0"
+APP_VERSION = "2.12.0"
 APP_NAME = "YealinkDialer"
 APP_TITLE = "חייגן Yealink"
 REPO = "96380086a-create/YealinkDialer."
@@ -92,7 +93,10 @@ DEFAULTS = {
     "phone_mac": "",           # מזהה החומרה של הטלפון - לזיהוי גם אחרי שהכתובת משתנה
     "phone_model": "",
     "events_pc_ip": "",        # כתובת המחשב שהוגדרה בטלפון לדיווחים
-    "auto_find_phone": True,      # חלון קטן בזמן שיחה: משך + מקלדת שלוחות
+    "auto_find_phone": True,
+    "rclick_bubble": True,        # כפתור "חייג" ליד התפריט בקליק ימני על מספר מסומן
+    "ext_token": "",              # סוד משותף עם התוסף לכרום
+    "ext_seen": 0,      # חלון קטן בזמן שיחה: משך + מקלדת שלוחות
     "ring_file": "",           # קובץ WAV מותאם (ריק = צלצול מובנה)
     "ring_volume": 70,
     "ring_style": "default",
@@ -1034,6 +1038,188 @@ class _RECT(ctypes.Structure if IS_WIN else object):
                     ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
 
 
+def selection_number(text):
+    """טקסט מסומן -> מספר טלפון, רק אם הסימון הוא מספר בלבד.
+    מתעלם מרווחים, מקפים, נקודות, פסיקים, סוגריים, לוכסנים ו-+972."""
+    t = (text or "").strip().strip("\u200e\u200f\u202a\u202b\u202c\u202d\u202e\ufeff").strip()
+    if not t or len(t) > 32 or not re.fullmatch(r"[+*]?[\d\s\-.,()/\u2010-\u2015]+", t):
+        return None
+    n = normalize(re.sub(r"[^\d+*]", "", t))
+    if n and not is_valid(n) and _ACTIVE_CFG.get("strip_suffix_enable", True):
+        n = strip_suffix(n)
+    return n if n and is_valid(n) else None
+
+
+_UIA = {}
+
+
+def _uia():
+    """UI Automation של Windows (קריאת טקסט מסומן בכל תוכנה, בלי להשתמש בלוח)."""
+    import comtypes
+    import comtypes.client
+    try:
+        comtypes.CoInitialize()
+    except Exception:
+        pass
+    try:
+        from comtypes.gen import UIAutomationClient as UIA
+    except ImportError:
+        comtypes.client.GetModule("UIAutomationCore.dll")
+        from comtypes.gen import UIAutomationClient as UIA
+    tid = threading.get_ident()
+    if tid not in _UIA:
+        _UIA[tid] = comtypes.client.CreateObject(UIA.CUIAutomation, interface=UIA.IUIAutomation)
+    return UIA, _UIA[tid]
+
+
+def uia_selected_text(pt=None):
+    """הטקסט שמסומן כרגע (בתוכנה שבפוקוס, או מתחת לעכבר). מחזיר '' אם אין."""
+    if not IS_WIN:
+        return ""
+    UIA, uia = _uia()
+    cands = []
+    try:
+        cands.append(uia.GetFocusedElement())
+    except Exception:
+        pass
+    if pt:
+        try:
+            el = uia.ElementFromPoint(UIA.tagPOINT(int(pt[0]), int(pt[1])))
+            walker = uia.ControlViewWalker
+            for _ in range(6):
+                if not el:
+                    break
+                cands.append(el)
+                el = walker.GetParentElement(el)
+        except Exception:
+            pass
+    for el in cands:
+        try:
+            unk = el.GetCurrentPattern(10014)            # TextPattern
+            if not unk:
+                continue
+            tp = unk.QueryInterface(UIA.IUIAutomationTextPattern)
+            sel = tp.GetSelection()
+            if sel and sel.Length > 0:
+                txt = sel.GetElement(0).GetText(80) or ""
+                if txt.strip():
+                    return txt
+        except Exception:
+            continue
+    try:   # תא באקסל: אין "סימון טקסט", לוקחים את ערך התא
+        el = cands[0] if cands else None
+        if el is not None and el.CurrentControlType == 50029:   # DataItem
+            unk = el.GetCurrentPattern(10002)                    # ValuePattern
+            if unk:
+                v = unk.QueryInterface(UIA.IUIAutomationValuePattern).CurrentValue
+                if v:
+                    return v
+    except Exception:
+        pass
+    return ""
+
+
+def foreground_process():
+    """שם קובץ ההפעלה של החלון שבחזית (chrome.exe וכו')."""
+    if not IS_WIN:
+        return ""
+    try:
+        u, k = ctypes.windll.user32, ctypes.windll.kernel32
+        u.GetForegroundWindow.restype = ctypes.c_void_p
+        hwnd = u.GetForegroundWindow()
+        pid = ctypes.c_ulong()
+        u.GetWindowThreadProcessId(ctypes.c_void_p(hwnd), ctypes.byref(pid))
+        if pid.value == os.getpid():
+            return "self"
+        h = k.OpenProcess(0x1000, False, pid.value)
+        if not h:
+            return ""
+        try:
+            buf = ctypes.create_unicode_buffer(520)
+            size = ctypes.c_ulong(520)
+            k.QueryFullProcessImageNameW(ctypes.c_void_p(h), 0, buf, ctypes.byref(size))
+            return os.path.basename(buf.value).lower()
+        finally:
+            k.CloseHandle(ctypes.c_void_p(h))
+    except Exception:
+        return ""
+
+
+def monitor_work_area(x, y):
+    """אזור העבודה של המסך שבו נמצאת הנקודה (תמיכה בכמה מסכים)."""
+    if not IS_WIN:
+        return work_area_phys()
+    try:
+        class MI(ctypes.Structure):
+            _fields_ = [("cbSize", ctypes.c_ulong), ("rcMonitor", _RECT), ("rcWork", _RECT), ("dwFlags", ctypes.c_ulong)]
+
+        class PT(ctypes.Structure):
+            _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+        u = ctypes.windll.user32
+        u.MonitorFromPoint.restype = ctypes.c_void_p
+        u.MonitorFromPoint.argtypes = [PT, ctypes.c_ulong]
+        hm = u.MonitorFromPoint(PT(int(x), int(y)), 2)
+        mi = MI()
+        mi.cbSize = ctypes.sizeof(MI)
+        if u.GetMonitorInfoW(ctypes.c_void_p(hm), ctypes.byref(mi)):
+            r = mi.rcWork
+            return r.left, r.top, r.right, r.bottom
+    except Exception:
+        pass
+    return work_area_phys()
+
+
+class RightClickWatcher(threading.Thread):
+    """מאזין לקליק ימני בכל המחשב (low-level mouse hook). לא חוסם ולא משנה שום קליק."""
+
+    def __init__(self, on_right, on_left):
+        super().__init__(daemon=True)
+        self.on_right, self.on_left = on_right, on_left
+        self.hook = None
+        self.tid = 0
+
+    def run(self):
+        import ctypes.wintypes as wt
+        u, k = ctypes.windll.user32, ctypes.windll.kernel32
+
+        class MSLL(ctypes.Structure):
+            _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long), ("mouseData", wt.DWORD),
+                        ("flags", wt.DWORD), ("time", wt.DWORD), ("extra", ctypes.c_void_p)]
+        LRESULT = ctypes.c_ssize_t
+        PROC = ctypes.WINFUNCTYPE(LRESULT, ctypes.c_int, wt.WPARAM, wt.LPARAM)
+        u.CallNextHookEx.restype = LRESULT
+        u.CallNextHookEx.argtypes = [ctypes.c_void_p, ctypes.c_int, wt.WPARAM, wt.LPARAM]
+        u.SetWindowsHookExW.restype = ctypes.c_void_p
+        u.SetWindowsHookExW.argtypes = [ctypes.c_int, PROC, ctypes.c_void_p, wt.DWORD]
+        k.GetModuleHandleW.restype = ctypes.c_void_p
+
+        def proc(code, wparam, lparam):
+            try:
+                if code == 0 and wparam in (0x0205, 0x0201):     # WM_RBUTTONUP / WM_LBUTTONDOWN
+                    m = ctypes.cast(lparam, ctypes.POINTER(MSLL)).contents
+                    fn = self.on_right if wparam == 0x0205 else self.on_left
+                    threading.Thread(target=fn, args=(m.x, m.y), daemon=True).start()
+            except Exception:
+                pass
+            return u.CallNextHookEx(None, code, wparam, lparam)
+        self._proc = PROC(proc)
+        self.tid = k.GetCurrentThreadId()
+
+        def install():
+            if self.hook:
+                u.UnhookWindowsHookEx(ctypes.c_void_p(self.hook))
+            self.hook = u.SetWindowsHookExW(14, self._proc, k.GetModuleHandleW(None), 0)
+        install()
+        log.info("right-click watcher started (hook=%s)", bool(self.hook))
+        u.SetTimer(None, 0, 20 * 60 * 1000, None)     # מתקינים מחדש כל 20 דקות (Windows מסיר hooks איטיים)
+        msg = wt.MSG()
+        while u.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+            if msg.message == 0x0113:                  # WM_TIMER
+                install()
+            u.TranslateMessage(ctypes.byref(msg))
+            u.DispatchMessageW(ctypes.byref(msg))
+
+
 def work_area_phys():
     """אזור העבודה (בלי שורת המשימות) בפיקסלים פיזיים."""
     if not IS_WIN:
@@ -1088,6 +1274,24 @@ def clamp_to_work_area(x, y, w, h):
             pass
     left, top, right, bottom = work_area_phys()
     return max(left, min(x, right - w)), max(top, min(y, bottom - h))
+
+
+def native_hide_from_taskbar(title):
+    hwnd = _find_hwnd(title)
+    if not hwnd:
+        return
+    u = ctypes.windll.user32
+    get = getattr(u, "GetWindowLongPtrW", u.GetWindowLongW)
+    setl = getattr(u, "SetWindowLongPtrW", u.SetWindowLongW)
+    get.restype = ctypes.c_ssize_t
+    get.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    setl.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_ssize_t]
+    style = get(hwnd, -20)
+    new = (style | 0x80 | 0x8 | 0x08000000) & ~0x40000   # TOOLWINDOW | TOPMOST | NOACTIVATE
+    if new != style:
+        u.ShowWindow(ctypes.c_void_p(hwnd), 0)
+        setl(hwnd, -20, new)
+        u.ShowWindow(ctypes.c_void_p(hwnd), 4)
 
 
 def native_move(title, x, y):
@@ -1740,6 +1944,15 @@ class Api:
             return  # חלון ישן מנסה לסגור חלון חדש יותר
         self._app.close_popup(slot)
 
+    def bubble_click(self):
+        return self._app.bubble_click()
+
+    def install_extension(self, browser="chrome"):
+        return self._app.install_extension(browser)
+
+    def ext_status(self):
+        return self._app.ext_status()
+
     def drag_begin(self, slot):
         return self._app.drag_begin(slot)
 
@@ -2106,6 +2319,13 @@ class App:
         threading.Thread(target=self.status_loop, daemon=True).start()
         threading.Thread(target=self.watchdog_loop, daemon=True).start()
         threading.Thread(target=self.monitor_loop, daemon=True).start()
+        if not self.selftest:
+            self.start_rclick()
+            if os.path.isdir(self.EXT_DIR):
+                try:
+                    self.write_extension()     # מעדכן את קבצי התוסף אחרי עדכון של התוכנה
+                except Exception as e:
+                    log.info("extension refresh failed: %s", e)
         if self.cfg.get("auto_update") and getattr(sys, "frozen", False) and not self.selftest:
             threading.Thread(target=lambda: (time.sleep(20), self.check_update()), daemon=True).start()
         if not self.cfg.get("phone_ip") and not self.selftest:
@@ -2656,6 +2876,204 @@ class App:
                 threading.Thread(target=self.apply_phone_ip, args=(info, True), daemon=True).start()
         return ok
 
+    # ------------------------------------------------------------------ חיוג מכל מקום
+    def on_local_request(self, path, src_ip):
+        """בקשות מהתוסף לכרום: /ping?k=TOKEN , /dial?n=NUMBER&k=TOKEN. רק מהמחשב הזה ועם הסוד."""
+        if src_ip not in ("127.0.0.1", "::1"):
+            return
+        q = urllib.parse.parse_qs(urllib.parse.urlsplit(path).query)
+        tok = self.cfg.get("ext_token") or ""
+        if not tok or (q.get("k") or [""])[0] != tok:
+            log.info("local request rejected (bad token)")
+            return
+        self.cfg["ext_seen"] = time.time()
+        save_config(self.cfg)
+        if path.startswith("/ping"):
+            log.info("browser extension connected")
+            return
+        n = selection_number((q.get("n") or [""])[0])
+        log.info("dial from browser extension: %s", n)
+        if n:
+            self.dial(n)
+
+    def ext_token(self):
+        if not self.cfg.get("ext_token"):
+            import secrets
+            self.cfg["ext_token"] = secrets.token_hex(16)
+            save_config(self.cfg)
+        return self.cfg["ext_token"]
+
+    EXT_DIR = os.path.join(DATA_DIR, "browser-extension")
+
+    def write_extension(self):
+        """מעתיק את התוסף מתוך התוכנה לתיקייה קבועה, עם הפורט והסוד."""
+        src = os.path.join(UI_DIR, "chrome_ext")
+        os.makedirs(self.EXT_DIR, exist_ok=True)
+        for name in os.listdir(src):
+            if name == "config.js":
+                continue
+            shutil.copyfile(os.path.join(src, name), os.path.join(self.EXT_DIR, name))
+        cfg = {"port": int(self.cfg.get("event_port", 47652)), "token": self.ext_token(),
+               "suffix": (self.cfg.get("strip_suffix") or "") if self.cfg.get("strip_suffix_enable", True) else ""}
+        with open(os.path.join(self.EXT_DIR, "config.js"), "w", encoding="utf-8") as f:
+            f.write("var CFG = " + json.dumps(cfg) + ";\n")
+        return self.EXT_DIR
+
+    def install_extension(self, browser):
+        path = self.write_extension()
+        clip_set(path)
+        self.suppress_clip_until = time.time() + 2
+        exe = {"chrome": "chrome.exe", "edge": "msedge.exe"}.get(browser, "chrome.exe")
+        url = "edge://extensions/" if browser == "edge" else "chrome://extensions/"
+        opened = False
+        if IS_WIN:
+            try:
+                import winreg
+                for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+                    try:
+                        with winreg.OpenKey(root, "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\" + exe) as kk:
+                            bpath = winreg.QueryValue(kk, None)
+                        subprocess.Popen([bpath, url])
+                        opened = True
+                        break
+                    except OSError:
+                        continue
+            except Exception as e:
+                log.info("open browser failed: %s", e)
+            try:
+                os.startfile(path)
+            except Exception:
+                pass
+        log.info("extension files written to %s (browser %s opened=%s)", path, browser, opened)
+        return {"ok": True, "path": path, "opened": opened}
+
+    def ext_status(self):
+        seen = self.cfg.get("ext_seen") or 0
+        return {"installed": os.path.isdir(self.EXT_DIR), "seen": seen, "path": self.EXT_DIR}
+
+    # ---- כפתור צף בקליק ימני
+    def start_rclick(self):
+        if not IS_WIN or self.__dict__.get("_rclick"):
+            return
+        self._rclick = RightClickWatcher(self.on_right_click, self.on_left_click)
+        self._rclick.start()
+
+    def on_right_click(self, x, y):
+        if not self.cfg.get("rclick_bubble", True):
+            return
+        t0 = time.time()
+        self._rc_seq = getattr(self, "_rc_seq", 0) + 1
+        seq = self._rc_seq
+        time.sleep(0.12)
+        proc = foreground_process()
+        if proc == "self":
+            return
+        if proc in ("chrome.exe", "msedge.exe") and time.time() - (self.cfg.get("ext_seen") or 0) < 14 * 86400:
+            return   # בדפדפן יש את התוסף, שמוסיף "חייג" לתוך התפריט עצמו
+        try:
+            txt = uia_selected_text((x, y))
+        except Exception as e:
+            log.info("selection read failed: %s", e)
+            return
+        n = selection_number(txt)
+        if not n or seq != self._rc_seq or time.time() - t0 > 3:
+            return
+        log.info("right-click on number in %s", proc or "?")
+        self.show_bubble(n, x, y)
+
+    def on_left_click(self, x, y):
+        b = self.__dict__.get("_bubble")
+        if not b or not b.get("num"):
+            return
+        r = b.get("rect")
+        if r and r[0] <= x <= r[0] + r[2] and r[1] <= y <= r[1] + r[3]:
+            self.bubble_click()          # קליק אחד מספיק, גם אם התפריט של התוכנה "בולע" אותו
+        else:
+            time.sleep(0.15)
+            self.hide_bubble()
+
+    BUBBLE_TITLE = "YD-bubble"
+
+    def _ensure_bubble(self):
+        b = self.__dict__.setdefault("_bubble", {})
+        if b.get("win") is not None and (b.get("loaded") or time.time() - b.get("created", 0) < 6):
+            return b
+        if b.get("win") is not None:
+            try:
+                b["win"].destroy()
+            except Exception:
+                pass
+        b.update(loaded=False, created=time.time(), num=None)
+        w = webview.create_window(self.BUBBLE_TITLE, url=os.path.join(UI_DIR, "bubble.html"), js_api=self.api,
+                                  width=250, height=50, x=-4000, y=-4000, frameless=True, on_top=True,
+                                  resizable=False, focus=False, easy_drag=False, background_color="#FFFFFF")
+
+        def _loaded():
+            b["loaded"] = True
+            native_hide_from_taskbar(self.BUBBLE_TITLE)
+        w.events.loaded += _loaded
+        b["win"] = w
+        return b
+
+    def show_bubble(self, n, x, y):
+        if webview is None:
+            return
+        b = self._ensure_bubble()
+        for _ in range(60):
+            if b.get("loaded"):
+                break
+            time.sleep(0.05)
+        if not b.get("loaded"):
+            return
+        b["num"] = n
+        name = ""
+        try:
+            name = self.store.name_for(n) or ""
+        except Exception:
+            pass
+        self.js(f"setNum({json.dumps(pretty(n))}, {json.dumps(name)}, {json.dumps(self.cfg.get('theme', 'auto'))}, "
+                f"{json.dumps(self.cfg.get('accent', 'blue'))})", b["win"])
+        time.sleep(0.05)
+        r = native_rect(self.BUBBLE_TITLE)
+        if not r:
+            return
+        bw, bh = r[2], r[3]
+        left, top, right, bottom = monitor_work_area(x, y)
+        gap = int(14 * system_scale())
+        bx = max(left, min(int(x - bw / 2), right - bw))
+        if y > top + (bottom - top) * 0.6:
+            by = min(bottom - bh, y + gap)        # למטה במסך התפריט נפתח כלפי מעלה: הכפתור מתחת לעכבר
+        else:
+            by = max(top, y - bh - gap)           # אחרת: הכפתור מעל העכבר, התפריט מתחת
+        native_move(self.BUBBLE_TITLE, bx, by)
+        b["rect"] = (bx, by, bw, bh)
+        b["shown"] = time.time()
+        seq = b["shown"]
+
+        def _auto():
+            time.sleep(7)
+            if b.get("shown") == seq:
+                self.hide_bubble()
+        threading.Thread(target=_auto, daemon=True).start()
+
+    def hide_bubble(self):
+        b = self.__dict__.get("_bubble") or {}
+        b["num"] = None
+        b["rect"] = None
+        b["shown"] = 0
+        if b.get("win") is not None:
+            native_move(self.BUBBLE_TITLE, -4000, -4000)
+
+    def bubble_click(self):
+        b = self.__dict__.get("_bubble") or {}
+        n = b.get("num")
+        b["num"] = None                       # רק פעם אחת, גם אם הקליק הגיע משני כיוונים
+        self.hide_bubble()
+        if n:
+            log.info("dial from right-click button: %s", n)
+            threading.Thread(target=self.dial, args=(n,), daemon=True).start()
+        return bool(n)
+
     # ------------------------------------------------------------------ health / sleep
     def restart_event_server(self, reason=""):
         with self.__dict__.setdefault("_srv_lock", threading.Lock()):
@@ -3050,6 +3468,8 @@ class App:
             self.event_error = f"לא ניתן להאזין לפורט {self.cfg.get('event_port')}: {e}"
 
     def on_phone_event(self, path, src_ip):
+        if path.startswith("/dial") or path.startswith("/ping"):
+            return self.on_local_request(path, src_ip)
         phone_ip = (self.cfg.get("phone_ip") or "").split(":")[0]
         log.info("event from %s: %s", src_ip, path)
         if phone_ip and src_ip != phone_ip and (not self.selftest or src_ip.startswith("10.99.")) \
@@ -3808,6 +4228,82 @@ class App:
             nrows = self.main_win.evaluate_js("document.querySelectorAll('#diagList .drow').length")
             step("diagnostics window", int(nrows or 0) >= 4, nrows)
             self.js("closeDiag()")
+            # --- 2.12: חיוג מכל מקום
+            sn = [selection_number(t) for t in ("052-865-0260", " (052) 865.0260 ", "+972 52-865-0260", "052,865,0260",
+                                                "0527659638201", "שלום 052-8650260", "12345", "hello")]
+            step("selection -> number (ignores separators, only numbers)",
+                 sn == ["0528650260", "0528650260", "0528650260", "0528650260", "0527659638", None, None, None], sn)
+            import tempfile
+            tf = os.path.join(tempfile.gettempdir(), "yd_uia_test.txt")
+            with open(tf, "w", encoding="utf-8") as f:
+                f.write("call 052-865-0260 now")
+            npp = subprocess.Popen(["notepad.exe", tf])
+            u32 = ctypes.windll.user32
+            u32.FindWindowW.restype = ctypes.c_void_p
+            u32.FindWindowExW.restype = ctypes.c_void_p
+            u32.FindWindowExW.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_wchar_p]
+            u32.SendMessageW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_size_t, ctypes.c_ssize_t]
+            hwnd_np = edit = None
+            for _ in range(40):
+                time.sleep(0.25)
+                hwnd_np = u32.FindWindowW("Notepad", None)
+                if hwnd_np:
+                    edit = (u32.FindWindowExW(hwnd_np, None, "Edit", None)
+                            or u32.FindWindowExW(hwnd_np, None, "RichEditD2DPT", None))
+                    if edit:
+                        break
+            txt, bub = "", None
+            try:
+                if edit:
+                    u32.SetWindowPos(ctypes.c_void_p(hwnd_np), ctypes.c_void_p(-1), 100, 100, 700, 400, 0x0040)
+                    u32.SetForegroundWindow(ctypes.c_void_p(hwnd_np))
+                    u32.SendMessageW(edit, 0xB1, 5, 17)          # EM_SETSEL
+                    time.sleep(0.8)
+                    er = _RECT()
+                    u32.GetWindowRect(ctypes.c_void_p(edit), ctypes.byref(er))
+                    cx, cy = (er.left + er.right) // 2, (er.top + er.bottom) // 2
+                    txt = uia_selected_text((cx, cy))
+                    self.on_right_click(cx, cy)
+                    bub = (self.__dict__.get("_bubble") or {}).get("num")
+            finally:
+                npp.kill()
+            step("reads selected text in another program (UI Automation)", selection_number(txt) == "0528650260",
+                 {"text": txt, "notepad": bool(hwnd_np), "edit": bool(edit), "fg": foreground_process()})
+            step("right-click on selected number shows the dial button", bub == "0528650260", bub)
+            self.hide_bubble()
+            # הכפתור עצמו: מוצג ליד העכבר, קליק אחד מחייג
+            self.show_bubble("0528650260", 700, 500)
+            time.sleep(0.4)
+            br = native_rect(self.BUBBLE_TITLE)
+            shown_txt = self.__dict__["_bubble"]["win"].evaluate_js("document.getElementById('num').textContent")
+            calls_made = []
+            orig_dial = self.dial
+            self.dial = lambda n: calls_made.append(n)
+            try:
+                if br:
+                    self.on_left_click(br[0] + br[2] // 2, br[1] + br[3] // 2)
+                time.sleep(0.6)
+                hidden = (self.__dict__["_bubble"].get("rect") is None)
+                step("dial button: shows number, one click dials and hides",
+                     bool(br) and br[0] > -1000 and shown_txt == "052-865-0260" and calls_made == ["0528650260"] and hidden,
+                     {"rect": br, "text": shown_txt, "dialed": calls_made, "hidden": hidden})
+                # התוסף לכרום: בקשה מקומית עם הסוד בלבד
+                tok = self.ext_token()
+                calls_made.clear()
+                requests.get(f"http://127.0.0.1:{port}/dial?n=052-865-0260&k=wrong", timeout=5)
+                time.sleep(0.4)
+                bad = list(calls_made)
+                requests.get(f"http://127.0.0.1:{port}/ping?k={tok}", timeout=5)
+                requests.get(f"http://127.0.0.1:{port}/dial?n=052-865-0260&k={tok}", timeout=5)
+                time.sleep(0.6)
+                step("browser extension endpoint (token required)",
+                     bad == [] and calls_made == ["0528650260"] and self.cfg.get("ext_seen"), (bad, calls_made))
+            finally:
+                self.dial = orig_dial
+            ed = self.write_extension()
+            cfgjs = open(os.path.join(ed, "config.js"), encoding="utf-8").read()
+            step("browser extension files", os.path.exists(os.path.join(ed, "manifest.json")) and self.cfg["ext_token"] in cfgjs
+                 and os.path.exists(os.path.join(ed, "background.js")), os.listdir(ed))
             res["ok"] = all(s["ok"] for s in res["steps"])
         except Exception as e:
             import traceback

@@ -22,6 +22,8 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m pip install -r requirements.txt pyinstaller
+      - name: Prepare UI Automation wrapper
+        run: python -c "import comtypes.client as c; c.GetModule('UIAutomationCore.dll'); from comtypes.gen import UIAutomationClient; print('uia ok')"
       - name: Unit checks
         run: python -c "import yealink_dialer as y; assert y.extract_numbers('050-1234567')==['0501234567']; assert y.parse_event_path('/yl/incoming/5/sip:0521112222@1.1.1.1/Moshe Cohen')['number']=='0521112222'; print('ok')"
       - name: Self-test from source (diagnostics)
@@ -32,7 +34,7 @@ jobs:
           Get-Content "$env:APPDATA\YealinkDialer\app.log" -Encoding utf8 -ErrorAction SilentlyContinue
           Remove-Item "$env:APPDATA\YealinkDialer" -Recurse -Force -ErrorAction SilentlyContinue
       - name: Build
-        run: python -m PyInstaller --noconfirm --onefile --noconsole --name YealinkDialer --icon ui\icon.ico --add-data "ui;ui" --collect-all webview --hidden-import pycaw.pycaw --hidden-import comtypes.stream yealink_dialer.py
+        run: python -m PyInstaller --noconfirm --onefile --noconsole --name YealinkDialer --icon ui\icon.ico --add-data "ui;ui" --collect-all webview --hidden-import pycaw.pycaw --hidden-import comtypes.stream --collect-submodules comtypes.gen yealink_dialer.py
       - name: Self-test on Windows (real window, popups, events)
         run: |
           $out = "C:\build\selftest.json"

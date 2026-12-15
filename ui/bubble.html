@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="common.css">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--accent); user-select: none; -webkit-user-select: none; }
+  #b { all: unset; box-sizing: border-box; width: 100%; height: 100%; display: flex; align-items: center; gap: 10px;
+       padding: 0 12px; cursor: pointer; color: #fff; font-family: Heebo, "Segoe UI", sans-serif;
+       background: linear-gradient(135deg, var(--accent), var(--accent-2)); }
+  #b:hover { filter: brightness(1.08); }
+  #b:active { filter: brightness(.95); }
+  .ic { flex: none; width: 32px; height: 32px; border-radius: 50%; background: rgba(255,255,255,.2);
+        display: grid; place-items: center; }
+  .ic svg { width: 17px; height: 17px; stroke: #fff; }
+  .tx { min-width: 0; line-height: 1.15; }
+  .tx b { display: block; font-size: 15px; font-weight: 700; white-space: nowrap; }
+  .tx b span { direction: ltr; unicode-bidi: isolate; }
+  .tx small { display: block; font-size: 11.5px; opacity: .85; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+</style>
+</head>
+<body>
+<button id="b" title="חייג דרך הטלפון">
+  <span class="ic" id="ic"></span>
+  <span class="tx"><b>חייג <span id="num"></span></b><small id="nm">דרך הטלפון</small></span>
+</button>
+<script src="common.js"></script>
+<script>
+document.getElementById('ic').innerHTML = svg('phone');
+function setNum(num, name, theme, accent) {
+  try { applyTheme(theme || 'auto', accent || 'blue'); } catch (e) {}
+  document.getElementById('num').textContent = num;
+  document.getElementById('nm').textContent = name ? name : 'דרך הטלפון';
+}
+document.getElementById('b').addEventListener('click', () => { try { window.pywebview.api.bubble_click(); } catch (e) {} });
+</script>
+</body>
+</html>

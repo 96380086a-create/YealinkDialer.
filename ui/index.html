@@ -124,6 +124,9 @@
   .key:focus, .key:focus-visible { outline: none; }
   .key.flash { background: var(--accent) !important; color: #fff !important; }
   .hint { color: var(--faint); font-size: 12px; margin-top: 16px; text-align: center; }
+  .xsub { font-weight: 700; font-size: 14px; margin: 16px 0 4px; padding-top: 14px; border-top: 1px solid var(--line); }
+  .xhint { color: var(--muted); font-size: 12.5px; margin: 0 0 10px; line-height: 1.55; }
+  ol.steps { margin: 6px 0 6px; padding-inline-start: 20px; line-height: 1.7; }
   kbd { font-family: inherit; font-size: 11px; background: var(--chip); border-radius: 6px; padding: 2px 6px; color: var(--muted); border: 1px solid var(--line); }
 
   /* ---------- רשימות ---------- */
@@ -481,6 +484,19 @@
           <select id="s_duck_when"><option value="ring">כשמצלצל</option><option value="answer">רק כשעונים</option></select></div>
       </div>
       <div class="btns"><button class="btn primary" onclick="saveSettings()">שמור</button></div>
+    </div>
+
+    <div class="card" id="anywhereCard">
+      <h3><span data-icon="phone"></span>חיוג מכל מקום</h3>
+      <label class="switch"><div>כפתור "חייג" בקליק ימני על מספר מסומן<small>בכל תוכנה במחשב: מסמנים מספר, לוחצים קליק ימני, וליד התפריט מופיע כפתור חיוג</small></div><span class="tg"><input type="checkbox" id="s_rclick_bubble"><span></span></span></label>
+      <div class="xsub">"חייג" בתוך התפריט של הדפדפן</div>
+      <p class="xhint">תוסף קטן לכרום או ל-Edge: כשמסמנים מספר ולוחצים קליק ימני, מופיעה בתפריט עצמו השורה "📞 חייג". ההתקנה חד-פעמית.</p>
+      <div class="btns">
+        <button class="btn primary" onclick="installExt('chrome')">התקן בכרום</button>
+        <button class="btn" onclick="installExt('edge')">התקן ב-Edge</button>
+      </div>
+      <div class="note" id="extNote"></div>
+      <button class="btn primary" style="margin-top:12px" onclick="saveSettings()">שמור</button>
     </div>
 
     <div class="card">
@@ -1028,7 +1044,7 @@ async function clearHistory() { if (confirm('לנקות את כל היסטורי
 
 /* ---------- הגדרות ---------- */
 const TXT = ['phone_ip', 'username', 'password', 'hotkey', 'prefix', 'event_port', 'strip_suffix'];
-const CHK = ['https', 'clipboard_watch', 'confirm', 'incoming_popup', 'auto_update', 'ring_enable', 'incall_popup', 'strip_suffix_enable', 'auto_find_phone'];
+const CHK = ['https', 'clipboard_watch', 'confirm', 'incoming_popup', 'auto_update', 'ring_enable', 'incall_popup', 'strip_suffix_enable', 'auto_find_phone', 'rclick_bubble'];
 const KEYN = ['hangup', 'answer', 'reject', 'mute', 'hold', 'star', 'pound', 'swap'];
 async function renderGroupSettings() {
   await loadGroups();
@@ -1053,6 +1069,7 @@ async function newGroup() { const n = await askGroup('קבוצה חדשה', '', 
 async function fillSettings(keepInputs) {
   renderGroupSettings();
   if (!S) await loadState();
+  extStatus();
   const c = S.cfg;
   if (!keepInputs) {
     TXT.forEach(k => $('s_' + k).value = c[k] ?? '');
@@ -1183,6 +1200,24 @@ async function pickRing() {
   else if (!r.cancel) snack(r.error);
 }
 async function resetRing() { await api.reset_ring_file(); S = await api.get_state(); fillSettings(true); snack('הוחזר הצלצול המובנה'); }
+/* ---------- תוסף לדפדפן ---------- */
+async function extStatus() {
+  const s = await api.ext_status();
+  if (s.seen) note('extNote', 'ok', `✓ התוסף מחובר ופועל (בפעם האחרונה: ${esc(whenLabel(s.seen))}).`);
+  else if (s.installed) note('extNote', 'info', 'קבצי התוסף מוכנים. אם עוד לא סיימת, לחץ שוב "התקן" ובצע את 3 השלבים.');
+}
+async function installExt(b) {
+  const r = await api.install_extension(b);
+  const name = b === 'edge' ? 'Edge' : 'כרום';
+  const page = b === 'edge' ? 'edge://extensions' : 'chrome://extensions';
+  note('extNote', 'info', `<b>3 שלבים (פעם אחת בלבד):</b>
+    <ol class="steps">
+      <li>${r.opened ? `בדף התוספים של ${name} שנפתח` : `פתח ב-${name} את הכתובת <span class="ltr">${page}</span>`}, הפעל <b>"מצב מפתח"</b> (Developer mode) בפינה.</li>
+      <li>לחץ <b>"טען פריט לא ארוז"</b> (Load unpacked).</li>
+      <li>בחלון שנפתח הדבק את הנתיב (כבר הועתק, Ctrl+V) ולחץ <b>"בחר תיקייה"</b>. אפשר גם לגרור את התיקייה שנפתחה אל דף התוספים.</li>
+    </ol>
+    <span class="ltr" style="font-size:12px;opacity:.75">${esc(r.path)}</span>`);
+}
 async function regTel() {
   const r = await api.register_tel();
   if (r.ok) note('genNote', 'ok', 'בחלון של Windows שנפתח: חפש <b>TEL</b> ובחר <b>חייגן Yealink</b>.');
