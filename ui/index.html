@@ -1040,7 +1040,7 @@ document.addEventListener('contextmenu', e => {
   if (!f || ['checkbox', 'radio', 'range', 'color', 'file', 'button'].includes(f.type) || e.target.closest('#ctxMenu')) return;
   textMenu(e, f);
 });
-/* תפריט קליק ימני לשדות טקסט: גזור / העתק / הדבק / בחר הכל (+ הדבק וחייג בשדה המספר) */
+/* תפריט קליק ימני לשדות טקסט: גזור / העתק / הדבק / בחר הכל */
 async function textMenu(e, f) {
   f.focus();
   const s = f.selectionStart ?? 0, en = f.selectionEnd ?? 0;
