@@ -44,7 +44,7 @@ except Exception as _e:  # pragma: no cover
     webview = None
     _WEBVIEW_ERR = repr(_e)
 
-APP_VERSION = "2.13.1"
+APP_VERSION = "2.14.0"
 APP_NAME = "YealinkDialer"
 APP_TITLE = "חייגן Yealink"
 REPO = "96380086a-create/YealinkDialer."
@@ -4455,6 +4455,12 @@ class App:
             tm = self.main_win.evaluate_js("[...document.querySelectorAll('#ctxMenu .mi')].map(b => b.textContent.replace(/Ctrl.*/,'') + (b.disabled ? '-' : '+')).join('|')")
             self.js("hideMenu(); $('dialInput').value=''; onDialInput()")
             step("text field right-click menu", tm == "גזור+|העתק+|הדבק+|בחר הכל+", tm)
+            # --- 2.14: מה חדש
+            self.js("go('settings'); openNews()")
+            time.sleep(0.8)
+            nn = self.main_win.evaluate_js("[document.querySelectorAll('#newsList .nv').length, !!document.querySelector('#newsList .cur'), (document.querySelector('#newsList .nv b')||{}).textContent]")
+            self.js("closeNews()")
+            step("what's new window", bool(nn) and nn[0] >= 25 and nn[1] and nn[2] == f"גרסה {APP_VERSION}", nn)
             res["ok"] = all(s["ok"] for s in res["steps"])
         except Exception as e:
             import traceback

@@ -216,6 +216,26 @@
     box-shadow: 0 -10px 40px rgba(0,0,0,.2); animation: up .22s ease; max-height: 90%; overflow-y: auto; }
   .modal h2 { margin: 0 0 14px; font-size: 18px; }
   .modal.diag { max-height: 86vh; overflow-y: auto; }
+  .whatsnew { all: unset; position: relative; margin-inline-start: 8px; cursor: pointer; display: inline-grid; vertical-align: middle; }
+  .whatsnew i { width: 18px; height: 18px; border-radius: 50%; background: var(--accent); color: #fff; font: 800 12px/18px Heebo, sans-serif;
+    font-style: normal; text-align: center; box-shadow: 0 0 0 3px var(--accent-soft); transition: transform .15s; }
+  .whatsnew:hover i, .whatsnew:focus-visible i { transform: scale(1.12); }
+  .wn-tip { position: absolute; bottom: calc(100% + 8px); left: 50%; transform: translate(-50%, 4px); white-space: nowrap;
+    background: var(--ink); color: var(--card); font-size: 12px; font-weight: 600; padding: 5px 10px; border-radius: 8px;
+    opacity: 0; pointer-events: none; transition: opacity .15s, transform .15s; }
+  .wn-tip::after { content: ""; position: absolute; top: 100%; left: 50%; margin-left: -5px; border: 5px solid transparent; border-top-color: var(--ink); }
+  .whatsnew:hover .wn-tip, .whatsnew:focus-visible .wn-tip { opacity: 1; transform: translate(-50%, 0); }
+  .modal.news { max-height: 86vh; overflow-y: auto; padding-top: 0; }
+  .news-hd { position: sticky; top: 0; background: var(--card); display: flex; align-items: center; justify-content: space-between;
+    padding: 16px 0 10px; z-index: 1; border-bottom: 1px solid var(--line); margin-bottom: 4px; }
+  .news-hd h2 { margin: 0; }
+  .nv { padding: 12px 0; border-bottom: 1px solid var(--line); }
+  .nv:last-child { border-bottom: 0; }
+  .nv-h { display: flex; align-items: baseline; gap: 8px; margin-bottom: 4px; }
+  .nv-h b { font-size: 15px; }
+  .nv-h small { color: var(--faint); font-size: 12px; }
+  .nv-h .cur { font-size: 11px; font-weight: 700; color: var(--accent-ink); background: var(--accent-soft); padding: 2px 8px; border-radius: 99px; }
+  .nv ul { margin: 0; padding-inline-start: 18px; color: var(--muted); font-size: 13px; line-height: 1.65; }
   .drow { display: flex; gap: 10px; align-items: flex-start; padding: 10px 0; border-top: 1px solid var(--line); }
   .drow:first-child { border-top: 0; }
   .drow .st { flex: none; width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center;
@@ -519,7 +539,8 @@
     </div>
 
     <div class="card">
-      <h3><span data-icon="refresh"></span>עדכונים</h3>
+      <h3><span data-icon="refresh"></span>עדכונים
+        <button class="whatsnew" onclick="openNews()" aria-label="מה חדש?"><i>!</i><span class="wn-tip">מה חדש?</span></button></h3>
       <label class="switch">בדיקת עדכונים אוטומטית<span class="tg"><input type="checkbox" id="s_auto_update"><span></span></span></label>
       <div class="btns">
         <button class="btn" onclick="checkUpdate()">בדוק עכשיו</button>
@@ -596,6 +617,13 @@
 <div id="snack"></div>
 <div id="ctxMenu"></div>
 
+<div class="modal-bg" id="newsModal" onclick="if(event.target===this)closeNews()">
+  <div class="modal news">
+    <div class="news-hd"><h2>מה חדש?</h2><button class="btn icon ghost" onclick="closeNews()" data-icon="x" title="סגור"></button></div>
+    <div id="newsList"></div>
+  </div>
+</div>
+<script src="changelog.js"></script>
 <script src="common.js"></script>
 <script>
 let dtmf = false;
@@ -1230,6 +1258,21 @@ async function pickRing() {
   else if (!r.cancel) snack(r.error);
 }
 async function resetRing() { await api.reset_ring_file(); S = await api.get_state(); fillSettings(true); snack('הוחזר הצלצול המובנה'); }
+/* ---------- מה חדש ---------- */
+function openNews() {
+  const cur = ((S && S.version) || '').replace(/^v/, '');
+  const same = v => v.replace(/\.0$/, '') === cur.replace(/\.0$/, '');
+  const fmt = d => d.split('-').reverse().join('.');
+  $('newsList').innerHTML = (window.CHANGELOG || []).map(e => `<div class="nv">
+    <div class="nv-h"><b>גרסה ${esc(e.v)}</b><small>${fmt(e.d)}</small>${same(e.v) ? '<span class="cur">הגרסה שלך</span>' : ''}</div>
+    <ul>${e.items.map(t => `<li>${esc(t)}</li>`).join('')}</ul></div>`).join('');
+  hydrateIcons($('newsModal'));
+  $('newsModal').classList.add('show');
+  $('newsModal').querySelector('.modal').scrollTop = 0;
+}
+function closeNews() { $('newsModal').classList.remove('show'); }
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeNews(); });
+
 /* ---------- תוסף לדפדפן ---------- */
 async function extStatus() {
   const s = await api.ext_status();
