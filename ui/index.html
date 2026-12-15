@@ -309,6 +309,9 @@
   #ctxMenu .mi { display: flex; align-items: center; gap: 9px; width: 100%; border: 0; background: transparent; color: var(--ink);
     font: inherit; font-size: 13.5px; padding: 8px 10px; border-radius: 8px; cursor: pointer; text-align: right; }
   #ctxMenu .mi:hover { background: var(--chip); }
+  #ctxMenu .mi[disabled] { opacity: .4; cursor: default; }
+  #ctxMenu .mi[disabled]:hover { background: transparent; }
+  #ctxMenu .mi kbd { margin-inline-start: auto; padding-inline-start: 28px; font: 11.5px/1 "Segoe UI", sans-serif; color: var(--faint); direction: ltr; background: none; border: 0; padding: 0; }
   #ctxMenu .mi svg { width: 16px; height: 16px; color: var(--muted); flex: none; }
   #ctxMenu .mi.danger, #ctxMenu .mi.danger svg { color: var(--red); }
   #ctxMenu .sep { height: 1px; background: var(--line); margin: 4px 6px; }
@@ -1019,8 +1022,8 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape' && $('card').
 function showMenu(x, y, title, items) {
   const m = $('ctxMenu');
   m.innerHTML = (title ? `<div class="hd">${esc(title)}</div>` : '') + items.map((it, i) => it === '-' ? '<div class="sep"></div>' :
-    `<button class="mi ${it.danger ? 'danger' : ''}" data-i="${i}" data-cmd="${it.cmd}">${svg(it.icon)}<span>${esc(it.label)}</span></button>`).join('');
-  m.querySelectorAll('.mi').forEach(b => b.onclick = () => { hideMenu(); items[+b.dataset.i].run(); });
+    `<button class="mi ${it.danger ? 'danger' : ''}" data-i="${i}" data-cmd="${it.cmd}" ${it.disabled ? 'disabled' : ''}>${svg(it.icon)}<span>${esc(it.label)}</span>${it.key ? `<kbd>${esc(it.key)}</kbd>` : ''}</button>`).join('');
+  m.querySelectorAll('.mi').forEach(b => b.onclick = () => { if (b.disabled) return; hideMenu(); items[+b.dataset.i].run(); });
   m.classList.add('show');
   const w = m.offsetWidth, h = m.offsetHeight;
   m.style.left = Math.max(6, Math.min(x - w, innerWidth - w - 6)) + 'px';
@@ -1031,7 +1034,37 @@ document.addEventListener('click', e => { if (!e.target.closest('#ctxMenu')) hid
 document.addEventListener('keydown', e => { if (e.key === 'Escape') hideMenu(); });
 window.addEventListener('blur', hideMenu);
 document.querySelector('main').addEventListener('scroll', hideMenu, true);
-document.addEventListener('contextmenu', e => { if (!e.target.closest('input, textarea')) e.preventDefault(); });
+document.addEventListener('contextmenu', e => {
+  const f = e.target.closest('input, textarea');
+  e.preventDefault();
+  if (!f || ['checkbox', 'radio', 'range', 'color', 'file', 'button'].includes(f.type) || e.target.closest('#ctxMenu')) return;
+  textMenu(e, f);
+});
+/* תפריט קליק ימני לשדות טקסט: גזור / העתק / הדבק / בחר הכל (+ הדבק וחייג בשדה המספר) */
+async function textMenu(e, f) {
+  f.focus();
+  const s = f.selectionStart ?? 0, en = f.selectionEnd ?? 0;
+  const sel = f.value.substring(s, en), ro = f.readOnly || f.disabled;
+  const x = e.clientX, y = e.clientY;
+  let clip = '';
+  try { clip = (await api.get_clip_text()) || ''; } catch (_) {}
+  const put = t => {
+    f.focus(); f.setRangeText(t, f.selectionStart ?? s, f.selectionEnd ?? en, 'end');
+    f.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  const keep = () => { f.focus(); f.setSelectionRange(s, en); };
+  const items = [
+    { label: 'גזור', icon: 'cut', key: 'Ctrl+X', disabled: !sel || ro || f.type === 'password', run: () => { keep(); api.copy_text(sel); put(''); } },
+    { label: 'העתק', icon: 'copy', key: 'Ctrl+C', disabled: !sel || f.type === 'password', run: () => { api.copy_text(sel); keep(); snack('הועתק'); } },
+    { label: 'הדבק', icon: 'paste', key: 'Ctrl+V', disabled: !clip || ro, run: () => { keep(); put(clip.replace(/\r?\n/g, ' ').trim()); } },
+    '-',
+    { label: 'בחר הכל', icon: 'selall', key: 'Ctrl+A', disabled: !f.value, run: () => { f.focus(); f.select(); } },
+  ];
+  if (f.id === 'dialInput' && clip.trim()) {
+    items.push('-', { label: 'הדבק וחייג', icon: 'phone', run: () => { f.value = clip.replace(/\r?\n/g, ' ').trim(); f.dispatchEvent(new Event('input', { bubbles: true })); dialNow(); } });
+  }
+  showMenu(x, y, '', items);
+}
 
 function editBeforeDial(num) {
   go('dial'); if (dtmf) setDtmf(false);

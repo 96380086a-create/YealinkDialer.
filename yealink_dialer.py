@@ -44,7 +44,7 @@ except Exception as _e:  # pragma: no cover
     webview = None
     _WEBVIEW_ERR = repr(_e)
 
-APP_VERSION = "2.12.0"
+APP_VERSION = "2.13.0"
 APP_NAME = "YealinkDialer"
 APP_TITLE = "חייגן Yealink"
 REPO = "96380086a-create/YealinkDialer."
@@ -2126,6 +2126,10 @@ class Api:
             return {"ok": True}
         except Exception as e:
             return {"ok": False, "error": str(e)}
+
+    def get_clip_text(self):
+        t = clip_get() or ""
+        return t[:500]
 
     def copy_text(self, text):
         self._app.suppress_clip_until = time.time() + 2
@@ -4407,6 +4411,14 @@ class App:
             cfgjs = open(os.path.join(ed, "config.js"), encoding="utf-8").read()
             step("browser extension files", os.path.exists(os.path.join(ed, "manifest.json")) and self.cfg["ext_token"] in cfgjs
                  and os.path.exists(os.path.join(ed, "background.js")), os.listdir(ed))
+            # --- 2.13: תפריט קליק ימני בשדות טקסט
+            clip_set("052-865-0260")
+            self.js("go('dial'); const _i=$('dialInput'); _i.value='0501234567'; _i.setSelectionRange(0,3); "
+                    "textMenu({clientX:200, clientY:200}, _i)")
+            time.sleep(1.0)
+            tm = self.main_win.evaluate_js("[...document.querySelectorAll('#ctxMenu .mi')].map(b => b.textContent.replace(/Ctrl.*/,'') + (b.disabled ? '-' : '+')).join('|')")
+            self.js("hideMenu(); $('dialInput').value=''; onDialInput()")
+            step("text field right-click menu", tm == "גזור+|העתק+|הדבק+|בחר הכל+|הדבק וחייג+", tm)
             res["ok"] = all(s["ok"] for s in res["steps"])
         except Exception as e:
             import traceback
