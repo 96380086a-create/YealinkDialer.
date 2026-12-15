@@ -146,12 +146,23 @@ def _read_json(path, default):
         return default
 
 
+_WRITE_LOCK = threading.Lock()
+
+
 def _write_json(path, data):
     os.makedirs(DATA_DIR, exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=1)
-    os.replace(tmp, path)
+    with _WRITE_LOCK:     # שני תהליכונים ששומרים יחד לא ידרסו זה את זה
+        tmp = f"{path}.{threading.get_ident()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=1)
+        for i in range(5):
+            try:
+                os.replace(tmp, path)
+                break
+            except PermissionError:
+                if i == 4:
+                    raise
+                time.sleep(0.1)
 
 
 def load_config():
@@ -1050,73 +1061,159 @@ def selection_number(text):
     return n if n and is_valid(n) else None
 
 
-_UIA = {}
+class _UIAWorker(threading.Thread):
+    """כל הקריאות ל-UI Automation רצות בתהליכון אחד (MTA), כפי ש-Microsoft ממליצה."""
 
+    def __init__(self):
+        super().__init__(daemon=True)
+        self.q = queue.Queue()
+        self.start()
 
-def _uia():
-    """UI Automation של Windows (קריאת טקסט מסומן בכל תוכנה, בלי להשתמש בלוח)."""
-    import comtypes
-    import comtypes.client
-    try:
-        comtypes.CoInitialize()
-    except Exception:
-        pass
-    try:
-        from comtypes.gen import UIAutomationClient as UIA
-    except ImportError:
-        comtypes.client.GetModule("UIAutomationCore.dll")
-        from comtypes.gen import UIAutomationClient as UIA
-    tid = threading.get_ident()
-    if tid not in _UIA:
-        _UIA[tid] = comtypes.client.CreateObject(UIA.CUIAutomation, interface=UIA.IUIAutomation)
-    return UIA, _UIA[tid]
-
-
-def uia_selected_text(pt=None):
-    """הטקסט שמסומן כרגע (בתוכנה שבפוקוס, או מתחת לעכבר). מחזיר '' אם אין."""
-    if not IS_WIN:
-        return ""
-    UIA, uia = _uia()
-    cands = []
-    try:
-        cands.append(uia.GetFocusedElement())
-    except Exception:
-        pass
-    if pt:
+    def run(self):
+        import comtypes
+        import comtypes.client
         try:
-            el = uia.ElementFromPoint(UIA.tagPOINT(int(pt[0]), int(pt[1])))
-            walker = uia.ControlViewWalker
-            for _ in range(6):
-                if not el:
-                    break
-                cands.append(el)
-                el = walker.GetParentElement(el)
+            comtypes.CoInitializeEx(0)          # COINIT_MULTITHREADED
         except Exception:
             pass
-    for el in cands:
+        self.UIA = self.uia = None
         try:
-            unk = el.GetCurrentPattern(10014)            # TextPattern
-            if not unk:
-                continue
-            tp = unk.QueryInterface(UIA.IUIAutomationTextPattern)
-            sel = tp.GetSelection()
-            if sel and sel.Length > 0:
-                txt = sel.GetElement(0).GetText(80) or ""
-                if txt.strip():
-                    return txt
-        except Exception:
-            continue
-    try:   # תא באקסל: אין "סימון טקסט", לוקחים את ערך התא
-        el = cands[0] if cands else None
-        if el is not None and el.CurrentControlType == 50029:   # DataItem
-            unk = el.GetCurrentPattern(10002)                    # ValuePattern
-            if unk:
-                v = unk.QueryInterface(UIA.IUIAutomationValuePattern).CurrentValue
-                if v:
-                    return v
-    except Exception:
-        pass
-    return ""
+            try:
+                from comtypes.gen import UIAutomationClient as UIA
+            except ImportError:
+                comtypes.client.GetModule("UIAutomationCore.dll")
+                from comtypes.gen import UIAutomationClient as UIA
+            self.UIA = UIA
+            self.uia = comtypes.client.CreateObject(UIA.CUIAutomation, interface=UIA.IUIAutomation)
+        except Exception as e:
+            log.info("UI Automation init failed: %s", e)
+        while True:
+            pt, box = self.q.get()
+            try:
+                box["text"] = self._read(pt, box["dbg"]) if self.uia else ""
+            except Exception as e:
+                box["dbg"].append(f"err {e}")
+                box["text"] = ""
+            box["ev"].set()
+
+    def _read(self, pt, dbg):
+        UIA, uia = self.UIA, self.uia
+        cands = []
+        try:
+            cands.append(("focus", uia.GetFocusedElement()))
+        except Exception as e:
+            dbg.append(f"focus: {e}")
+        if pt:
+            try:
+                el = uia.ElementFromPoint(UIA.tagPOINT(int(pt[0]), int(pt[1])))
+                walker = uia.ControlViewWalker
+                for i in range(6):
+                    if not el:
+                        break
+                    cands.append((f"pt{i}", el))
+                    el = walker.GetParentElement(el)
+            except Exception as e:
+                dbg.append(f"point: {e}")
+        for tag, el in cands:
+            try:
+                unk = el.GetCurrentPattern(10014)            # TextPattern
+                if not unk:
+                    dbg.append(f"{tag}: no TextPattern ({el.CurrentControlType})")
+                    continue
+                tp = unk.QueryInterface(UIA.IUIAutomationTextPattern)
+                sel = tp.GetSelection()
+                ln = sel.Length if sel else 0
+                if ln > 0:
+                    txt = sel.GetElement(0).GetText(80) or ""
+                    if txt.strip():
+                        return txt
+                dbg.append(f"{tag}: empty selection ({ln})")
+            except Exception as e:
+                dbg.append(f"{tag}: {e}")
+        try:   # תא באקסל: אין "סימון טקסט", לוקחים את ערך התא
+            el = cands[0][1] if cands else None
+            if el is not None and el.CurrentControlType == 50029:   # DataItem
+                unk = el.GetCurrentPattern(10002)                    # ValuePattern
+                if unk:
+                    v = unk.QueryInterface(UIA.IUIAutomationValuePattern).CurrentValue
+                    if v:
+                        return v
+        except Exception as e:
+            dbg.append(f"cell: {e}")
+        return ""
+
+    def read(self, pt, timeout=2.5, dbg=None):
+        box = {"ev": threading.Event(), "text": "", "dbg": dbg if dbg is not None else []}
+        self.q.put((pt, box))
+        box["ev"].wait(timeout)
+        return box["text"]
+
+
+_UIA_WORKER = None
+
+
+def win32_selected_text(dbg=None):
+    """גיבוי לתיבות טקסט רגילות של Windows (Edit / RichEdit): קוראים את הסימון ישירות."""
+    if not IS_WIN:
+        return ""
+    import ctypes.wintypes as wt
+
+    class GTI(ctypes.Structure):
+        _fields_ = [("cbSize", wt.DWORD), ("flags", wt.DWORD), ("hwndActive", wt.HWND), ("hwndFocus", wt.HWND),
+                    ("hwndCapture", wt.HWND), ("hwndMenuOwner", wt.HWND), ("hwndMoveSize", wt.HWND),
+                    ("hwndCaret", wt.HWND), ("rcCaret", wt.RECT)]
+    u = ctypes.windll.user32
+    u.GetForegroundWindow.restype = ctypes.c_void_p
+    fg = u.GetForegroundWindow()
+    tid = u.GetWindowThreadProcessId(ctypes.c_void_p(fg), None)
+    gti = GTI()
+    gti.cbSize = ctypes.sizeof(GTI)
+    if not u.GetGUIThreadInfo(tid, ctypes.byref(gti)) or not gti.hwndFocus:
+        if dbg is not None:
+            dbg.append("win32: no focus window")
+        return ""
+    h = gti.hwndFocus
+    cls = ctypes.create_unicode_buffer(64)
+    u.GetClassNameW(h, cls, 64)
+    c = cls.value.lower()
+    if not (c == "edit" or c.startswith("richedit") or c.startswith("tmemo") or c.startswith("tedit")):
+        if dbg is not None:
+            dbg.append(f"win32: class {cls.value}")
+        return ""
+    u.SendMessageW.restype = ctypes.c_ssize_t
+    u.SendMessageW.argtypes = [wt.HWND, ctypes.c_uint, ctypes.c_size_t, ctypes.c_ssize_t]
+    r = u.SendMessageW(h, 0xB0, 0, 0) & 0xFFFFFFFF      # EM_GETSEL
+    a, b = r & 0xFFFF, (r >> 16) & 0xFFFF
+    if b <= a or b - a > 64:
+        if dbg is not None:
+            dbg.append(f"win32: sel {a}-{b}")
+        return ""
+    n = u.SendMessageW(h, 0x000E, 0, 0)                   # WM_GETTEXTLENGTH
+    if n <= 0 or n > 2_000_000:
+        return ""
+    buf = ctypes.create_unicode_buffer(n + 1)
+    u.SendMessageW(h, 0x000D, n + 1, ctypes.cast(buf, ctypes.c_void_p).value)   # WM_GETTEXT
+    text = buf.value
+    if c.startswith("richedit"):
+        text = text.replace("\r\n", "\r")
+    return text[a:b]
+
+
+def uia_selected_text(pt=None, dbg=None):
+    """הטקסט שמסומן כרגע בתוכנה שבחזית (או מתחת לעכבר). מחזיר '' אם אין."""
+    global _UIA_WORKER
+    if not IS_WIN:
+        return ""
+    if _UIA_WORKER is None:
+        _UIA_WORKER = _UIAWorker()
+    txt = _UIA_WORKER.read(pt, dbg=dbg)
+    if not (txt or "").strip():
+        try:
+            txt = win32_selected_text(dbg)
+        except Exception as e:
+            if dbg is not None:
+                dbg.append(f"win32: {e}")
+    return txt or ""
 
 
 def foreground_process():
@@ -2886,8 +2983,13 @@ class App:
         if not tok or (q.get("k") or [""])[0] != tok:
             log.info("local request rejected (bad token)")
             return
+        first = time.time() - (self.cfg.get("ext_seen") or 0) > 3600
         self.cfg["ext_seen"] = time.time()
-        save_config(self.cfg)
+        if first:
+            try:
+                save_config(self.cfg)
+            except Exception as e:
+                log.info("save ext_seen failed: %s", e)
         if path.startswith("/ping"):
             log.info("browser extension connected")
             return
@@ -4252,7 +4354,7 @@ class App:
                             or u32.FindWindowExW(hwnd_np, None, "RichEditD2DPT", None))
                     if edit:
                         break
-            txt, bub = "", None
+            txt, bub, uia_dbg = "", None, []
             try:
                 if edit:
                     u32.SetWindowPos(ctypes.c_void_p(hwnd_np), ctypes.c_void_p(-1), 100, 100, 700, 400, 0x0040)
@@ -4262,13 +4364,14 @@ class App:
                     er = _RECT()
                     u32.GetWindowRect(ctypes.c_void_p(edit), ctypes.byref(er))
                     cx, cy = (er.left + er.right) // 2, (er.top + er.bottom) // 2
-                    txt = uia_selected_text((cx, cy))
+                    uia_dbg = []
+                    txt = uia_selected_text((cx, cy), dbg=uia_dbg)
                     self.on_right_click(cx, cy)
                     bub = (self.__dict__.get("_bubble") or {}).get("num")
             finally:
                 npp.kill()
             step("reads selected text in another program (UI Automation)", selection_number(txt) == "0528650260",
-                 {"text": txt, "notepad": bool(hwnd_np), "edit": bool(edit), "fg": foreground_process()})
+                 {"text": txt, "notepad": bool(hwnd_np), "edit": bool(edit), "dbg": uia_dbg})
             step("right-click on selected number shows the dial button", bub == "0528650260", bub)
             self.hide_bubble()
             # הכפתור עצמו: מוצג ליד העכבר, קליק אחד מחייג
