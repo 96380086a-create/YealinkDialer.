@@ -44,7 +44,7 @@ except Exception as _e:  # pragma: no cover
     webview = None
     _WEBVIEW_ERR = repr(_e)
 
-APP_VERSION = "2.13.0"
+APP_VERSION = "2.13.1"
 APP_NAME = "YealinkDialer"
 APP_TITLE = "חייגן Yealink"
 REPO = "96380086a-create/YealinkDialer."
@@ -2447,11 +2447,26 @@ class App:
 
     def quit(self):
         self._quitting = True
-        for w in list(self.popups.values()):
+        if not self.selftest:
+            # רשת ביטחון: אם חלון כלשהו מחזיק את התוכנה פתוחה - יוצאים בכוח אחרי 5 שניות
+            threading.Thread(target=lambda: (time.sleep(5), log.info("forced exit after quit"), os._exit(0)),
+                             daemon=True).start()
+        wins = list(self.popups.values())
+        b = self.__dict__.get("_bubble") or {}
+        if b.get("win") is not None:
+            wins.append(b["win"])
+            b["win"] = None
+        for w in wins:
             try:
                 w.destroy()
             except Exception:
                 pass
+        try:
+            for w in list(webview.windows):
+                if w is not self.main_win:
+                    w.destroy()
+        except Exception:
+            pass
         try:
             if self.tray:
                 self.tray.stop()
@@ -2468,6 +2483,18 @@ class App:
             pass
 
     def _shutdown(self):
+        if self.selftest and os.path.exists(self.selftest):
+            try:
+                with open(self.selftest, encoding="utf-8") as f:
+                    res = json.load(f)
+                for st in res["steps"]:
+                    if st["name"] == "app exits cleanly (all windows closed)":
+                        st["ok"] = True
+                res["ok"] = all(st["ok"] for st in res["steps"])
+                with open(self.selftest, "w", encoding="utf-8") as f:
+                    json.dump(res, f, ensure_ascii=False, indent=1)
+            except Exception:
+                pass
         try:
             if self.tray:
                 self.tray.stop()
@@ -4012,16 +4039,25 @@ class App:
                         f.write(chunk)
             exe = sys.executable
             bat = os.path.join(os.environ.get("TEMP", DATA_DIR), "yealink_update.bat")
+            pid = os.getpid()
             with open(bat, "w", encoding="mbcs" if IS_WIN else "utf-8") as f:
+                # מוגבל ל-30 ניסיונות; אחרי 8 ניסיונות סוגר בכוח את הגרסה הישנה. רץ בלי חלון.
                 f.write("@echo off\r\n"
-                        "ping 127.0.0.1 -n 5 >nul\r\n"
+                        "set n=0\r\n"
+                        "ping 127.0.0.1 -n 4 >nul\r\n"
                         ":retry\r\n"
-                        f'move /y "{tmp}" "{exe}" >nul 2>nul || (ping 127.0.0.1 -n 2 >nul & goto retry)\r\n'
+                        f'move /y "{tmp}" "{exe}" >nul 2>nul && goto ok\r\n'
+                        "set /a n+=1\r\n"
+                        f"if %n%==8 taskkill /f /pid {pid} >nul 2>nul\r\n"
+                        "if %n% geq 30 goto ok\r\n"
+                        "ping 127.0.0.1 -n 2 >nul\r\n"
+                        "goto retry\r\n"
+                        ":ok\r\n"
                         "set PYINSTALLER_RESET_ENVIRONMENT=1\r\n"
                         f'start "" "{exe}"\r\n'
                         'del "%~f0"\r\n')
             # סביבה נקייה: אחרת ה-exe החדש חושב שהוא תהליך-בן של הישן ומחפש את התיקייה הזמנית שלו
-            subprocess.Popen(["cmd", "/c", bat], creationflags=0x00000008, close_fds=True,
+            subprocess.Popen(["cmd", "/c", bat], creationflags=0x08000000, close_fds=True,
                              env=clean_env(), cwd=os.path.dirname(exe))
             threading.Thread(target=lambda: (time.sleep(0.5), self.quit()), daemon=True).start()
             return {"ok": True}
@@ -4430,13 +4466,18 @@ class App:
             with open(bat, "w", encoding="mbcs") as f:
                 f.write("@echo off\r\nping 127.0.0.1 -n 6 >nul\r\nset PYINSTALLER_RESET_ENVIRONMENT=1\r\n"
                         f'start "" "{sys.executable}" --ping "{ping}"\r\n')
-            subprocess.Popen(["cmd", "/c", bat], creationflags=0x00000008, close_fds=True,
+            subprocess.Popen(["cmd", "/c", bat], creationflags=0x08000000, close_fds=True,
                              env=clean_env(), cwd=os.path.dirname(sys.executable))
+        # היציאה חייבת להיסגר לבד (בלי os._exit) - אחרת עדכון לא יכול להחליף את הקובץ
+        res["steps"].append({"name": "app exits cleanly (all windows closed)", "ok": False,
+                             "info": "process still running 12s after quit"})
+        res["ok"] = False
         with open(out, "w", encoding="utf-8") as f:
             json.dump(res, f, ensure_ascii=False, indent=1)
         self.quit()
-        time.sleep(2)
-        os._exit(0 if res["ok"] else 1)
+        time.sleep(12)
+        log.info("selftest: app did not exit after quit")
+        os._exit(1)
 
 
 # ============================================================================
