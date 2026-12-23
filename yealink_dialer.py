@@ -44,7 +44,7 @@ except Exception as _e:  # pragma: no cover
     webview = None
     _WEBVIEW_ERR = repr(_e)
 
-APP_VERSION = "2.14.0"
+APP_VERSION = "2.14.1"
 APP_NAME = "YealinkDialer"
 APP_TITLE = "חייגן Yealink"
 REPO = "96380086a-create/YealinkDialer."
@@ -2044,6 +2044,13 @@ class Api:
     def bubble_click(self):
         return self._app.bubble_click()
 
+    def open_wifi_settings(self):
+        try:
+            os.startfile("ms-settings:network-wifi")
+        except Exception:
+            pass
+        return True
+
     def install_extension(self, browser="chrome"):
         return self._app.install_extension(browser)
 
@@ -3207,6 +3214,61 @@ class App:
             threading.Thread(target=self.dial, args=(n,), daemon=True).start()
         return bool(n)
 
+    def restart_app(self, reason):
+        """מפעיל את התוכנה מחדש בשקט (לרקע), למשל כשקבצים זמניים נמחקו."""
+        if not (IS_WIN and getattr(sys, "frozen", False)) or self.selftest:
+            return False
+        log.info("restarting app: %s", reason)
+        exe = sys.executable
+        bat = os.path.join(os.environ.get("TEMP", DATA_DIR), "yd_restart.bat")
+        try:
+            with open(bat, "w", encoding="mbcs") as f:
+                f.write("@echo off\r\nping 127.0.0.1 -n 7 >nul\r\nset PYINSTALLER_RESET_ENVIRONMENT=1\r\n"
+                        f'start "" "{exe}" --tray\r\ndel "%~f0"\r\n')
+            subprocess.Popen(["cmd", "/c", bat], creationflags=0x08000000, close_fds=True,
+                             env=clean_env(), cwd=os.path.dirname(exe))
+        except Exception as e:
+            log.info("restart failed: %s", e)
+            return False
+        threading.Thread(target=lambda: (time.sleep(0.3), self.quit()), daemon=True).start()
+        return True
+
+    def check_files(self):
+        """כל 10 דקות: הקבצים של החלונות ושל התוכנה קיימים? אם לא - מתקנים או מפעילים מחדש."""
+        missing = [f for f in UI_CHECK if not os.path.exists(os.path.join(UI_DIR, f))]
+        if missing:
+            log.info("ui files missing %s - restoring", missing)
+            try:
+                prepare_ui_dir()
+            except Exception:
+                pass
+        if not temp_files_ok() and not self.calls:
+            self.restart_app("temporary files were removed by Windows")
+
+    def watch_outgoing(self, t_start):
+        """אחרי חיוג מהתוכנה הטלפון אמור לדווח "שיחה יוצאת" תוך שניות. אם לא - מתריעים (פעם בשעתיים)."""
+        time.sleep(20)
+        le = self.last_event or {}
+        if le.get("from_phone") and le.get("ts", 0) >= t_start - 1:
+            return
+        if time.time() - getattr(self, "_miss_warn", 0) < 7200:
+            return
+        self._miss_warn = time.time()
+        ip = (self.cfg.get("phone_ip") or "").split(":")[0]
+        near = [i for i in net_interfaces() if not ip or same_subnet(i["ip"], ip)]
+        cable_only = bool(near) and all(i["kind"] == "wired" for i in near)
+        log.info("no outgoing event from phone after dial (cable only=%s, ifaces=%s)", cable_only,
+                 [i["ip"] + "/" + i["kind"] for i in near])
+        if cable_only:
+            self.toast("הטלפון לא דיווח על השיחה",
+                       "כשהמחשב מחובר בכבל בלבד, הדיווחים מהטלפון לא מגיעים, ולכן החלונות לא קופצים.\n"
+                       "חבר את ה-Wi-Fi (אפשר יחד עם הכבל) והם יחזרו לעבוד.", "error",
+                       actions=[{"label": "הגדרות Wi-Fi", "action": "wifi", "style": "primary"}], timeout=25)
+        else:
+            self.toast("הטלפון לא דיווח על השיחה",
+                       "החלון של השיחה לא יקפוץ. כדאי להריץ \"בדיקה מקיפה\" בהגדרות.", "error",
+                       actions=[{"label": "הגדרות", "action": "settings", "style": "primary"}], timeout=20)
+
     # ------------------------------------------------------------------ health / sleep
     def restart_event_server(self, reason=""):
         with self.__dict__.setdefault("_srv_lock", threading.Lock()):
@@ -3308,6 +3370,9 @@ class App:
                         r = self.setup_phone_events()
                         log.info("periodic events setup -> %s: %s", self.cfg.get("events_pc_ip"), "ok" if r.get("ok") else r)
                     last_ips = ips
+                if now - getattr(self, "_last_files_check", 0) > 600:
+                    self._last_files_check = now
+                    self.check_files()
                 if now - last_beat > 1800:
                     last_beat = now
                     le = self.last_event or {}
@@ -3472,6 +3537,8 @@ class App:
                                     {"label": "נתק", "action": "hangup", "style": "danger"}],
                            timeout=secs)
                 self.refresh_ui("history")
+                if not self.selftest:
+                    threading.Thread(target=self.watch_outgoing, args=(t_start,), daemon=True).start()
                 if ext:
                     self._send_ext(ext, t_start)
             else:
@@ -4455,6 +4522,22 @@ class App:
             tm = self.main_win.evaluate_js("[...document.querySelectorAll('#ctxMenu .mi')].map(b => b.textContent.replace(/Ctrl.*/,'') + (b.disabled ? '-' : '+')).join('|')")
             self.js("hideMenu(); $('dialInput').value=''; onDialInput()")
             step("text field right-click menu", tm == "גזור+|העתק+|הדבק+|בחר הכל+", tm)
+            # --- 2.14.1: קבצי החלונות בתיקייה קבועה
+            if getattr(sys, "frozen", False):
+                lad = os.path.join(os.environ.get("LOCALAPPDATA") or DATA_DIR, APP_NAME, "ui", APP_VERSION)
+                step("ui files in permanent folder", os.path.normcase(UI_DIR) == os.path.normcase(lad)
+                     and all(os.path.exists(os.path.join(UI_DIR, f)) for f in UI_CHECK) and temp_files_ok(), UI_DIR)
+                # מדמים את הניקוי של Windows: מוחקים את העותק שבתיקייה הזמנית ופותחים חלון
+                try:
+                    os.remove(os.path.join(BASE_DIR, "ui", "popup.html"))
+                except Exception as e:
+                    log.info("selftest remove temp popup failed: %s", e)
+                self.toast("בדיקת קבצים", "החלון נטען מהתיקייה הקבועה", "info", timeout=10)
+                time.sleep(3)
+                tw = self.popups.get("toast")
+                ttxt = tw.evaluate_js("document.body.innerText") if tw else ""
+                step("popup works after Windows cleaned temp files", "התיקייה הקבועה" in (ttxt or "") and not temp_files_ok(),
+                     (ttxt or "")[:120])
             # --- 2.14: מה חדש
             self.js("go('settings'); openNews()")
             time.sleep(0.8)
@@ -4487,6 +4570,45 @@ class App:
 
 
 # ============================================================================
+UI_CHECK = ("index.html", "popup.html", "bubble.html", "common.js", "common.css", "changelog.js")
+
+
+def prepare_ui_dir():
+    """הקבצים של החלונות נשמרים בתיקייה קבועה (AppData\\Local), לא בתיקייה הזמנית של Windows,
+    שנוקתה אוטומטית אחרי כמה ימים ("File does not exist")."""
+    global UI_DIR
+    if not getattr(sys, "frozen", False):
+        return UI_DIR
+    base = os.path.join(os.environ.get("LOCALAPPDATA") or DATA_DIR, APP_NAME, "ui")
+    dst = os.path.join(base, APP_VERSION)
+    src = os.path.join(BASE_DIR, "ui")
+    try:
+        if not all(os.path.exists(os.path.join(dst, f)) for f in UI_CHECK):
+            shutil.copytree(src, dst, dirs_exist_ok=True)
+        for d in os.listdir(base):
+            if d != APP_VERSION:
+                shutil.rmtree(os.path.join(base, d), ignore_errors=True)
+        if all(os.path.exists(os.path.join(dst, f)) for f in UI_CHECK):
+            UI_DIR = dst
+    except Exception as e:
+        log.info("prepare ui dir failed: %s", e)
+    log.info("ui dir: %s", UI_DIR)
+    return UI_DIR
+
+
+def temp_files_ok():
+    """בודק שהקבצים שהתוכנה פרסה לתיקייה הזמנית עדיין שם (Windows עלול למחוק אותם)."""
+    if not getattr(sys, "frozen", False):
+        return True
+    need = [os.path.join(BASE_DIR, "ui", "popup.html")]
+    try:
+        import certifi
+        need.append(certifi.where())
+    except Exception:
+        pass
+    return all(os.path.exists(p) for p in need)
+
+
 def main():
     args = sys.argv[1:]
     if "--ping" in args:
@@ -4516,6 +4638,7 @@ def main():
             pass
         return
 
+    prepare_ui_dir()
     if selftest:
         threading.Thread(target=lambda: (time.sleep(240), os._exit(3)), daemon=True).start()
     App(srv, initial_number=number, start_hidden=start_hidden, selftest=selftest).run()
